@@ -33,8 +33,18 @@ export async function toggleUniverseItemIgnore(
   tmdbId: number,
   mediaType: string,
   isIgnored: boolean
-): Promise<{ success: boolean; tmdb_id: number; is_ignored: boolean }> {
-  const res = await api.post<{ success: boolean; tmdb_id: number; is_ignored: boolean }>(
+): Promise<{
+  success: boolean;
+  tmdb_id: number;
+  is_ignored: boolean;
+  removed_from_library: boolean;
+}> {
+  const res = await api.post<{
+    success: boolean;
+    tmdb_id: number;
+    is_ignored: boolean;
+    removed_from_library: boolean;
+  }>(
     `/api/universes/${encodeURIComponent(universeKey)}/items/${tmdbId}/toggle-ignore`,
     {
       tmdb_id: tmdbId,

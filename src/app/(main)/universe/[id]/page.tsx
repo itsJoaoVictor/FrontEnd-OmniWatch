@@ -131,14 +131,36 @@ export default function UniversePage() {
     e.stopPropagation();
     if (!universe || busy) return;
     const nextIgnored = !item.is_ignored;
+    const saved = listItems[item.tmdb_id];
+    const currentStatus = saved?.status ?? item.status;
 
     try {
-      await toggleUniverseItemIgnore(universe.universe_key, item.tmdb_id, item.media_type, nextIgnored);
+      const res = await toggleUniverseItemIgnore(
+        universe.universe_key,
+        item.tmdb_id,
+        item.media_type,
+        nextIgnored
+      );
+
+      if (res.removed_from_library) {
+        useMyListStore.setState((state) => {
+          const existing = state.items[item.tmdb_id];
+          if (!existing || existing.media_type !== item.media_type) return state;
+          const nextItems = { ...state.items };
+          delete nextItems[item.tmdb_id];
+          return { items: nextItems };
+        });
+      }
+
       setUniverse((prev) => {
         if (!prev) return null;
         const updatedItems = prev.items.map((it) =>
           it.tmdb_id === item.tmdb_id && it.media_type === item.media_type
-            ? { ...it, is_ignored: nextIgnored }
+            ? {
+                ...it,
+                is_ignored: nextIgnored,
+                status: res.removed_from_library ? null : it.status,
+              }
             : it
         );
         const newIgnoredCount = updatedItems.filter((it) => it.is_ignored).length;
@@ -154,10 +176,20 @@ export default function UniversePage() {
         };
       });
 
+      const isKeptInLibrary =
+        nextIgnored &&
+        isFollowing &&
+        !res.removed_from_library &&
+        Boolean(currentStatus && ["completed", "watched", "watching"].includes(currentStatus));
+
       toast.add({
         title: nextIgnored ? "Obra ignorada" : "Obra restaurada",
         description: nextIgnored
-          ? isFollowing
+          ? res.removed_from_library
+            ? `"${item.title}" foi ignorada e removida da sua biblioteca. Clique em "Ignorados" para exibi-la novamente.`
+            : isKeptInLibrary
+            ? `"${item.title}" foi ocultada deste universo, mas mantida na sua biblioteca por já estar concluída ou em andamento.`
+            : isFollowing
             ? `"${item.title}" foi ignorada e ocultada. Clique em "Ignorados" para exibi-la novamente.`
             : `"${item.title}" foi ignorada e ocultada da lista.`
           : isFollowing
@@ -733,7 +765,9 @@ export default function UniversePage() {
                               ? "Restaurar obra ao progresso deste universo"
                               : "Restaurar obra (será adicionada ao seguir o universo)"
                             : isFollowing
-                            ? "Ignorar obra neste universo (não afetará o progresso)"
+                            ? status === "plan_to_watch" || status === "upcoming"
+                              ? "Ignorar obra neste universo e remover da sua biblioteca"
+                              : "Ignorar obra neste universo (mantém na sua biblioteca)"
                             : "Ignorar obra (não será adicionada à sua lista ao seguir o universo)"
                         }
                       >
