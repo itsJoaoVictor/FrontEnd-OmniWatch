@@ -25,6 +25,34 @@ function getTmdbImageUrl(path?: string | null, size = 'w185') {
   return `https://image.tmdb.org/t/p/${size}${path}`;
 }
 
+const MODAL_SATELLITE_META: Record<
+  string,
+  { label: string; pluralLabel: string; badgeClass: string }
+> = {
+  making_of: {
+    label: 'Bastidores',
+    pluralLabel: 'Bastidores',
+    badgeClass: 'text-orange-300 bg-orange-950/60 border-orange-800/50',
+  },
+  short: {
+    label: 'Curta',
+    pluralLabel: 'Curtas',
+    badgeClass: 'text-cyan-300 bg-cyan-950/60 border-cyan-800/50',
+  },
+  talk: {
+    label: 'Podcast / Talk',
+    pluralLabel: 'Podcasts / Talk',
+    badgeClass: 'text-pink-300 bg-pink-950/60 border-pink-800/50',
+  },
+  special: {
+    label: 'Especial',
+    pluralLabel: 'Especiais',
+    badgeClass: 'text-indigo-300 bg-indigo-950/60 border-indigo-800/50',
+  },
+};
+
+const MODAL_SATELLITE_ORDER = ['making_of', 'short', 'talk', 'special'] as const;
+
 interface UniverseFollowModalProps {
   isOpen: boolean;
   universeKey: string;
@@ -185,6 +213,35 @@ export function UniverseFollowModal({
     });
   }
 
+  function handleOnlyCore() {
+    if (!details) return;
+    const next = new Set<string>();
+    details.items.forEach((item) => {
+      if (isItemWatched(item) || item.content_tier !== 'satellite') {
+        next.add(`${item.tmdb_id}-${item.media_type}`);
+      }
+    });
+    setSelectedKeys(next);
+  }
+
+  function handleToggleFormatGroup(format: string, selectGroup: boolean) {
+    if (!details) return;
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      details.items.forEach((item) => {
+        if (item.content_format === format && !isItemWatched(item)) {
+          const k = `${item.tmdb_id}-${item.media_type}`;
+          if (selectGroup) {
+            next.add(k);
+          } else {
+            next.delete(k);
+          }
+        }
+      });
+      return next;
+    });
+  }
+
   const filteredItems = useMemo(() => {
     if (!details) return [];
     let items = details.items;
@@ -219,6 +276,23 @@ export function UniverseFollowModal({
   const hasRecaps = useMemo(() => {
     return details?.items.some((item) => item.is_recap && !isItemWatched(item)) ?? false;
   }, [details]);
+
+  const satelliteGroups = useMemo(() => {
+    if (!details) return [];
+    return MODAL_SATELLITE_ORDER.map((fmt) => {
+      const meta = MODAL_SATELLITE_META[fmt];
+      const pending = details.items.filter((it) => it.content_format === fmt && !isItemWatched(it));
+      const selectedCount = pending.filter((it) =>
+        selectedKeys.has(`${it.tmdb_id}-${it.media_type}`)
+      ).length;
+      return {
+        format: fmt,
+        ...meta,
+        pendingCount: pending.length,
+        selectedCount,
+      };
+    }).filter((g) => g.pendingCount > 0);
+  }, [details, selectedKeys]);
 
   async function handleConfirmFollow() {
     if (!details || submitting) return;
@@ -334,6 +408,38 @@ export function UniverseFollowModal({
                   <Tv className="w-3 h-3 text-blue-400" /> Apenas Séries
                 </button>
 
+                {satelliteGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOnlyCore}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/60 transition-colors"
+                    title="Seleciona apenas filmes e séries principais, desmarcando curtas, bastidores e podcasts"
+                  >
+                    <Sparkles className="w-3 h-3 text-amber-400" /> Apenas Principais
+                  </button>
+                )}
+
+                {satelliteGroups.map((grp) => {
+                  const hasSelected = grp.selectedCount > 0;
+                  return (
+                    <button
+                      key={grp.format}
+                      type="button"
+                      onClick={() => handleToggleFormatGroup(grp.format, !hasSelected)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors ${
+                        hasSelected
+                          ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700/60'
+                          : 'bg-purple-950/50 hover:bg-purple-900/50 text-purple-300 border-purple-800/60'
+                      }`}
+                    >
+                      <Ban className="w-3 h-3 text-slate-400" />
+                      {hasSelected
+                        ? `Desmarcar ${grp.pluralLabel} (${grp.selectedCount})`
+                        : `Incluir ${grp.pluralLabel} (${grp.pendingCount})`}
+                    </button>
+                  );
+                })}
+
                 {hasRecaps && (
                   <button
                     type="button"
@@ -436,6 +542,15 @@ export function UniverseFollowModal({
                           ) : (
                             <span className="text-[10px] uppercase font-bold text-purple-400 bg-purple-950/60 px-1.5 py-0.2 rounded border border-purple-800/50">
                               Filme
+                            </span>
+                          )}
+                          {item.content_format && MODAL_SATELLITE_META[item.content_format] && (
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border ${
+                                MODAL_SATELLITE_META[item.content_format].badgeClass
+                              }`}
+                            >
+                              {MODAL_SATELLITE_META[item.content_format].label}
                             </span>
                           )}
                           {item.is_recap && (

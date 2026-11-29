@@ -26,6 +26,7 @@ import {
   syncUniverse,
   unfollowUniverse,
   toggleUniverseItemIgnore,
+  bulkToggleUniverseItemsIgnore,
   updateUniverseSettings,
 } from "@/services/universes";
 import { UniverseFollowModal } from "@/components/universes/UniverseFollowModal";
@@ -46,6 +47,34 @@ const STATUS_LABEL: Record<string, string> = {
   dropped: "Abandonado",
 };
 
+const SATELLITE_FORMAT_META: Record<
+  string,
+  { label: string; pluralLabel: string; badgeClass: string }
+> = {
+  making_of: {
+    label: "Bastidores",
+    pluralLabel: "Bastidores",
+    badgeClass: "bg-orange-950/90 text-orange-300 border-orange-700/60",
+  },
+  short: {
+    label: "Curta",
+    pluralLabel: "Curtas",
+    badgeClass: "bg-cyan-950/90 text-cyan-300 border-cyan-700/60",
+  },
+  talk: {
+    label: "Podcast / Talk",
+    pluralLabel: "Podcasts / Talk",
+    badgeClass: "bg-pink-950/90 text-pink-300 border-pink-700/60",
+  },
+  special: {
+    label: "Especial",
+    pluralLabel: "Especiais",
+    badgeClass: "bg-indigo-950/90 text-indigo-300 border-indigo-700/60",
+  },
+};
+
+const SATELLITE_ORDER = ["making_of", "short", "talk", "special"] as const;
+
 export default function UniversePage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -55,9 +84,10 @@ export default function UniversePage() {
   const [isFollowing, setIsFollowing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [busyFormat, setBusyFormat] = useState<string | null>(null);
   const [isFollowModalOpen, setIsFollowModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | "movie" | "tv">("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | "core" | "movie" | "tv">("all");
   const [showIgnored, setShowIgnored] = useState(false);
 
   const listItems = useMyListStore((s) => s.items);
@@ -93,6 +123,40 @@ export default function UniversePage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Se o usuário adicionar manualmente (via botão +) uma obra que estava ignorada, desmarca o ignorado na hora
+  useEffect(() => {
+    setUniverse((prev) => {
+      if (!prev) return null;
+      let anyUnignored = false;
+      const updated = prev.items.map((it) => {
+        const inStore = listItems[it.tmdb_id];
+        if (it.is_ignored && inStore && inStore.media_type === it.media_type && !it.status) {
+          anyUnignored = true;
+          return {
+            ...it,
+            is_ignored: false,
+            ignored_origin: null,
+            is_dismissed_in_recs: false,
+            status: inStore.status,
+          };
+        }
+        return it;
+      });
+      if (!anyUnignored) return prev;
+      const newIgnoredCount = updated.filter((it) => it.is_ignored).length;
+      const newActiveTotal = Math.max(0, prev.total_items - newIgnoredCount);
+      const newPersonalPct =
+        newActiveTotal > 0 ? Math.round((prev.watched_items / newActiveTotal) * 100) : 0;
+      return {
+        ...prev,
+        items: updated,
+        ignored_items_count: newIgnoredCount,
+        active_items: newActiveTotal,
+        personal_completion_percentage: newPersonalPct,
+      };
+    });
+  }, [listItems]);
 
   async function handleModalSuccess(res: { items_added: number; ignored_count: number }) {
     toast.add({
@@ -158,6 +222,9 @@ export default function UniversePage() {
         useExploreStore.getState().invalidateFeedCache();
       } else {
         useExploreStore.getState().invalidateFeedCache();
+        if (res.added_to_library) {
+          fetchMyList();
+        }
       }
 
       setUniverse((prev) => {
@@ -169,7 +236,11 @@ export default function UniversePage() {
                 is_ignored: nextIgnored,
                 ignored_origin: nextIgnored ? "universe" : null,
                 is_dismissed_in_recs: nextIgnored ? it.is_dismissed_in_recs : false,
-                status: res.removed_from_library ? null : it.status,
+                status: res.removed_from_library
+                  ? null
+                  : !nextIgnored && res.added_to_library
+                  ? res.new_status || "plan_to_watch"
+                  : it.status,
               }
             : it
         );
@@ -200,8 +271,10 @@ export default function UniversePage() {
             : isKeptInLibrary
             ? `"${item.title}" foi ocultada deste universo, mas mantida na sua biblioteca por já estar concluída ou em andamento.`
             : isFollowing
-            ? `"${item.title}" foi ignorada e ocultada. Clique em "Ignorados" para exibi-la novamente.`
+            ? `"${item.title}" foi ignorada e ocultada da lista.`
             : `"${item.title}" foi ignorada e ocultada da lista.`
+          : res.added_to_library
+          ? `"${item.title}" foi restaurada ao universo e adicionada de volta à sua biblioteca.`
           : isFollowing
           ? `"${item.title}" foi restaurada ao catálogo ativo do universo.`
           : `"${item.title}" foi restaurada e será incluída normalmente ao seguir este universo.`,
@@ -213,6 +286,98 @@ export default function UniversePage() {
         description: err.response?.data?.detail || "Não foi possível atualizar a obra.",
         type: "error",
       });
+    }
+  }
+
+  async function handleBulkToggleFormat(
+    formats: string[],
+    label: string,
+    nextIgnored: boolean,
+    actionKey: string
+  ) {
+    if (!universe || busy || busyFormat) return;
+    setBusyFormat(actionKey);
+    try {
+      const res = await bulkToggleUniverseItemsIgnore(universe.universe_key, {
+        content_formats: formats,
+        is_ignored: nextIgnored,
+      });
+
+      if (res.removed_tmdb_ids && res.removed_tmdb_ids.length > 0) {
+        const remSet = new Set(res.removed_tmdb_ids);
+        useMyListStore.setState((state) => {
+          const nextItems = { ...state.items };
+          remSet.forEach((tid) => {
+            delete nextItems[tid];
+          });
+          return { items: nextItems };
+        });
+      }
+      if (res.added_to_library_count > 0) {
+        fetchMyList();
+      }
+
+      const affectedKeySet = new Set(
+        (res.affected_items || []).map((x) => `${x.tmdb_id}-${x.media_type}`)
+      );
+      if (nextIgnored) {
+        (res.affected_items || []).forEach((x) => {
+          useExploreStore.getState().dismissItem(x.tmdb_id);
+        });
+      }
+      useExploreStore.getState().invalidateFeedCache();
+
+      const removedTmdbSet = new Set(res.removed_tmdb_ids || []);
+      setUniverse((prev) => {
+        if (!prev) return null;
+        const updatedItems = prev.items.map((it) => {
+          const k = `${it.tmdb_id}-${it.media_type}`;
+          if (!affectedKeySet.has(k)) return it;
+          return {
+            ...it,
+            is_ignored: nextIgnored,
+            ignored_origin: nextIgnored ? "universe" : null,
+            is_dismissed_in_recs: nextIgnored ? it.is_dismissed_in_recs : false,
+            status: removedTmdbSet.has(it.tmdb_id) ? null : it.status,
+          };
+        });
+        const newIgnoredCount = updatedItems.filter((it) => it.is_ignored).length;
+        const newActiveTotal = Math.max(0, prev.total_items - newIgnoredCount);
+        const newPersonalPct =
+          newActiveTotal > 0 ? Math.round((prev.watched_items / newActiveTotal) * 100) : 0;
+        return {
+          ...prev,
+          items: updatedItems,
+          ignored_items_count: newIgnoredCount,
+          active_items: newActiveTotal,
+          personal_completion_percentage: newPersonalPct,
+        };
+      });
+
+      const preservedText =
+        nextIgnored && res.skipped_watched_count > 0
+          ? ` (${res.skipped_watched_count} já assistida(s) preservada(s))`
+          : "";
+      const libRemovedText =
+        nextIgnored && res.removed_from_library_count > 0
+          ? ` e ${res.removed_from_library_count} removida(s) da biblioteca`
+          : "";
+
+      toast.add({
+        title: nextIgnored ? `${label} ocultados` : `${label} restaurados`,
+        description: nextIgnored
+          ? `${res.affected_count} obra(s) de ${label} ocultada(s)${libRemovedText}${preservedText}.`
+          : `${res.affected_count} obra(s) de ${label} voltaram ao catálogo ativo deste universo.`,
+        type: "info",
+      });
+    } catch (err: any) {
+      toast.add({
+        title: "Erro na ação em lote",
+        description: err.response?.data?.detail || "Não foi possível atualizar as obras por tipo.",
+        type: "error",
+      });
+    } finally {
+      setBusyFormat(null);
     }
   }
 
@@ -324,9 +489,43 @@ export default function UniversePage() {
         ).toFixed(1)
       : null;
 
+  const isItemProtectedProgress = (item: UniverseFollowedItem) => {
+    const saved = listItems[item.tmdb_id];
+    const st = saved?.status ?? item.status;
+    const rt = saved?.rating ?? item.rating;
+    return (
+      Boolean(st && ["completed", "watched", "watching", "dropped"].includes(st)) ||
+      (typeof rt === "number" && rt > 0)
+    );
+  };
+
+  const satelliteSummary = SATELLITE_ORDER.map((fmt) => {
+    const meta = SATELLITE_FORMAT_META[fmt];
+    const matching = (universe.items || []).filter((it) => it.content_format === fmt);
+    const pendingActive = matching.filter((it) => !it.is_ignored && !isItemProtectedProgress(it));
+    const ignored = matching.filter((it) => it.is_ignored);
+    return {
+      format: fmt,
+      ...meta,
+      total: matching.length,
+      pendingActiveCount: pendingActive.length,
+      ignoredCount: ignored.length,
+    };
+  }).filter((g) => g.total > 0);
+
+  const totalSatellitePendingActive = satelliteSummary.reduce(
+    (acc, g) => acc + g.pendingActiveCount,
+    0
+  );
+  const totalSatelliteIgnored = satelliteSummary.reduce((acc, g) => acc + g.ignoredCount, 0);
+  const coreTotalCount = (universe.items || []).filter(
+    (it) => it.content_tier !== "satellite" && (!it.is_ignored || showIgnored)
+  ).length;
+
   const filteredItems = (universe.items || []).filter((item) => {
     if (!showIgnored && item.is_ignored) return false;
-    if (typeFilter !== "all" && item.media_type !== typeFilter) return false;
+    if (typeFilter === "core" && item.content_tier === "satellite") return false;
+    if ((typeFilter === "movie" || typeFilter === "tv") && item.media_type !== typeFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       const titleMatch = (item.title || "").toLowerCase().includes(q);
@@ -533,7 +732,7 @@ export default function UniversePage() {
               </h2>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {universe.movies_count > 0 && universe.tv_count > 0 && (
+                {(universe.movies_count > 0 && universe.tv_count > 0) || satelliteSummary.length > 0 ? (
                   <>
                     <Button
                       variant={typeFilter === "all" ? "default" : "outline"}
@@ -543,24 +742,39 @@ export default function UniversePage() {
                     >
                       Todos ({showIgnored ? universe.items.length : activeTotal})
                     </Button>
-                    <Button
-                      variant={typeFilter === "movie" ? "default" : "outline"}
-                      size="sm"
-                      className="h-7 text-xs rounded-full gap-1 cursor-pointer"
-                      onClick={() => setTypeFilter("movie")}
-                    >
-                      <Film className="w-3 h-3" /> Filmes ({universe.movies_count})
-                    </Button>
-                    <Button
-                      variant={typeFilter === "tv" ? "default" : "outline"}
-                      size="sm"
-                      className="h-7 text-xs rounded-full gap-1 cursor-pointer"
-                      onClick={() => setTypeFilter("tv")}
-                    >
-                      <Tv className="w-3 h-3" /> Séries ({universe.tv_count})
-                    </Button>
+                    {satelliteSummary.length > 0 && (
+                      <Button
+                        variant={typeFilter === "core" ? "default" : "outline"}
+                        size="sm"
+                        className="h-7 text-xs rounded-full gap-1 cursor-pointer"
+                        onClick={() => setTypeFilter("core")}
+                        title="Exibir apenas filmes e séries principais (sem curtas, bastidores ou podcasts)"
+                      >
+                        Principais ({coreTotalCount})
+                      </Button>
+                    )}
+                    {universe.movies_count > 0 && universe.tv_count > 0 && (
+                      <>
+                        <Button
+                          variant={typeFilter === "movie" ? "default" : "outline"}
+                          size="sm"
+                          className="h-7 text-xs rounded-full gap-1 cursor-pointer"
+                          onClick={() => setTypeFilter("movie")}
+                        >
+                          <Film className="w-3 h-3" /> Filmes ({universe.movies_count})
+                        </Button>
+                        <Button
+                          variant={typeFilter === "tv" ? "default" : "outline"}
+                          size="sm"
+                          className="h-7 text-xs rounded-full gap-1 cursor-pointer"
+                          onClick={() => setTypeFilter("tv")}
+                        >
+                          <Tv className="w-3 h-3" /> Séries ({universe.tv_count})
+                        </Button>
+                      </>
+                    )}
                   </>
-                )}
+                ) : null}
 
                 {ignoredTotal > 0 && (
                   <Button
@@ -602,6 +816,102 @@ export default function UniversePage() {
               </div>
             )}
           </div>
+
+          {satelliteSummary.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-card/50 border border-border/50 text-xs">
+              <span className="text-muted-foreground font-medium mr-1">
+                Ocultar por tipo:
+              </span>
+              {satelliteSummary.map((grp) => {
+                const hasPendingToHide = grp.pendingActiveCount > 0;
+                const hasIgnoredToRestore = grp.ignoredCount > 0;
+                if (!hasPendingToHide && !hasIgnoredToRestore) return null;
+
+                return (
+                  <div key={grp.format} className="inline-flex items-center gap-1">
+                    {hasPendingToHide && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyFormat) || busy}
+                        onClick={() =>
+                          handleBulkToggleFormat(
+                            [grp.format],
+                            grp.pluralLabel,
+                            true,
+                            `${grp.format}_hide`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer disabled:opacity-50 bg-secondary/70 hover:bg-secondary text-foreground border-border/60"
+                        title={`Ocultar obras pendentes de ${grp.pluralLabel} (preserva obras já assistidas)`}
+                      >
+                        {busyFormat === `${grp.format}_hide` ? (
+                          <RotateCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <EyeOff className="w-3 h-3 text-muted-foreground" />
+                        )}
+                        Ocultar {grp.pluralLabel} ({grp.pendingActiveCount})
+                      </button>
+                    )}
+                    {hasIgnoredToRestore && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyFormat) || busy}
+                        onClick={() =>
+                          handleBulkToggleFormat(
+                            [grp.format],
+                            grp.pluralLabel,
+                            false,
+                            `${grp.format}_restore`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer disabled:opacity-50 bg-purple-950/60 hover:bg-purple-900/60 text-purple-300 border-purple-800/60"
+                        title={`Reexibir obras ocultadas de ${grp.pluralLabel}`}
+                      >
+                        {busyFormat === `${grp.format}_restore` ? (
+                          <RotateCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Eye className="w-3 h-3 text-purple-400" />
+                        )}
+                        Reexibir {hasPendingToHide ? `ocultos` : grp.pluralLabel} ({grp.ignoredCount})
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {satelliteSummary.length > 1 &&
+                (totalSatellitePendingActive > 0 || totalSatelliteIgnored > 0) && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyFormat) || busy}
+                    onClick={() =>
+                      handleBulkToggleFormat(
+                        ["satellite"],
+                        "Extras (Curtas, Bastidores e Podcasts)",
+                        totalSatellitePendingActive > 0,
+                        "all_satellite"
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold border transition-colors cursor-pointer sm:ml-auto disabled:opacity-50 ${
+                      totalSatellitePendingActive > 0
+                        ? "bg-amber-950/50 hover:bg-amber-900/60 text-amber-300 border-amber-800/60"
+                        : "bg-purple-950/60 hover:bg-purple-900/60 text-purple-300 border-purple-800/60"
+                    }`}
+                  >
+                    {busyFormat === "all_satellite" ? (
+                      <RotateCw className="w-3 h-3 animate-spin" />
+                    ) : totalSatellitePendingActive > 0 ? (
+                      <EyeOff className="w-3 h-3 text-amber-400" />
+                    ) : (
+                      <Eye className="w-3 h-3 text-purple-400" />
+                    )}
+                    {totalSatellitePendingActive > 0
+                      ? `Ocultar Todos os Extras (${totalSatellitePendingActive})`
+                      : `Reexibir Todos os Extras (${totalSatelliteIgnored})`}
+                  </button>
+                )}
+            </div>
+          )}
 
           {!isFollowing && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-purple-950/30 border border-purple-800/40 rounded-xl text-xs text-purple-200">
@@ -702,6 +1012,15 @@ export default function UniversePage() {
                               </>
                             )}
                           </span>
+                          {item.content_format && SATELLITE_FORMAT_META[item.content_format] && (
+                            <span
+                              className={`inline-flex items-center text-[9px] font-bold uppercase tracking-wider border backdrop-blur-sm px-1.5 py-0.5 rounded-full shadow-sm ${
+                                SATELLITE_FORMAT_META[item.content_format].badgeClass
+                              }`}
+                            >
+                              {SATELLITE_FORMAT_META[item.content_format].label}
+                            </span>
+                          )}
                           {item.is_recap && (
                             <span className="inline-flex items-center text-[9px] font-bold uppercase tracking-wider bg-amber-950/90 text-amber-300 border border-amber-700/60 backdrop-blur-sm px-1.5 py-0.5 rounded-full shadow-sm">
                               Recap

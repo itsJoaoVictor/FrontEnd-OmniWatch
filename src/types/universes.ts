@@ -14,6 +14,19 @@ export interface UniverseFollowedItem {
   ignored_origin?: 'universe' | 'recommendation' | string | null;
   is_dismissed_in_recs?: boolean;
   is_recap?: boolean;
+  content_format?: 'feature' | 'series' | 'short' | 'making_of' | 'talk' | 'special' | 'recap' | string | null;
+  content_tier?: 'core' | 'satellite' | string | null;
+}
+
+export interface BulkToggleIgnoreResponse {
+  success: boolean;
+  is_ignored: boolean;
+  affected_count: number;
+  removed_from_library_count: number;
+  added_to_library_count: number;
+  skipped_watched_count: number;
+  affected_items: { tmdb_id: number; media_type: string }[];
+  removed_tmdb_ids: number[];
 }
 
 export interface UserFollowedUniverse {

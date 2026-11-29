@@ -5,6 +5,7 @@ import {
   UserFollowedUniverse,
   UniverseSuggestion,
   UniverseFollowPayload,
+  BulkToggleIgnoreResponse,
 } from '@/types/universes';
 
 export async function getUniverseStatus(universeKey: string): Promise<UniverseStatusResponse> {
@@ -38,12 +39,16 @@ export async function toggleUniverseItemIgnore(
   tmdb_id: number;
   is_ignored: boolean;
   removed_from_library: boolean;
+  added_to_library?: boolean;
+  new_status?: string | null;
 }> {
   const res = await api.post<{
     success: boolean;
     tmdb_id: number;
     is_ignored: boolean;
     removed_from_library: boolean;
+    added_to_library?: boolean;
+    new_status?: string | null;
   }>(
     `/api/universes/${encodeURIComponent(universeKey)}/items/${tmdbId}/toggle-ignore`,
     {
@@ -51,6 +56,21 @@ export async function toggleUniverseItemIgnore(
       media_type: mediaType,
       is_ignored: isIgnored,
     }
+  );
+  return res.data;
+}
+
+export async function bulkToggleUniverseItemsIgnore(
+  universeKey: string,
+  payload: {
+    content_formats?: string[];
+    items?: { tmdb_id: number; media_type: string }[];
+    is_ignored: boolean;
+  }
+): Promise<BulkToggleIgnoreResponse> {
+  const res = await api.post<BulkToggleIgnoreResponse>(
+    `/api/universes/${encodeURIComponent(universeKey)}/bulk-toggle-ignore`,
+    payload
   );
   return res.data;
 }
