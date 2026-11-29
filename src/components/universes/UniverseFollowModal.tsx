@@ -446,7 +446,9 @@ export function UniverseFollowModal({
                           {!isSelected && !isWatched && (
                             <span className="text-[10px] font-semibold text-slate-400 bg-slate-900/80 px-1.5 py-0.5 rounded border border-slate-700/60 flex items-center gap-1">
                               <Ban className="w-2.5 h-2.5 text-slate-400" />{" "}
-                              {item.is_dismissed_in_recs ? "Você marcou como sem interesse" : "Ignorado"}
+                              {item.is_dismissed_in_recs || item.ignored_origin === "recommendation"
+                                ? "Você marcou como sem interesse"
+                                : "Ignorado"}
                             </span>
                           )}
                         </div>
