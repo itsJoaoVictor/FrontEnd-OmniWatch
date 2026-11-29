@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { User, Users, EyeOff, RotateCcw, Calendar, Film, Tv, Sparkles, ListPlus, AtSign } from "lucide-react";
 import { EditUsernameModal } from "@/components/profile/EditUsernameModal";
 import { useUserStore } from "@/store/useUserStore";
+import { useExploreStore } from "@/store/useExploreStore";
 
 interface DismissedItem {
   id: string;
@@ -20,6 +21,7 @@ interface DismissedItem {
   poster_path: string | null;
   expires_at: string;
   created_at: string;
+  hidden_in_universes?: string[];
 }
 
 interface UserProfile {
@@ -83,16 +85,26 @@ export default function ProfilePage() {
   const handleRestore = async (item: DismissedItem) => {
     setRestoringId(item.tmdb_id);
     try {
-      await api.post("/api/recommendations/undismiss", {
+      const res = await api.post("/api/recommendations/undismiss", {
         tmdb_id: item.tmdb_id,
         media_type: item.media_type,
       });
 
       setDismissedItems((prev) => prev.filter((i) => i.tmdb_id !== item.tmdb_id));
+      useExploreStore.getState().invalidateFeedCache();
+
+      const restoredUniverses: string[] = res.data?.restored_universes || [];
+      const addedToLibrary = Boolean(res.data?.added_to_library);
+      let description = `"${item.title}" voltou a ser elegível para as suas recomendações.`;
+      if (addedToLibrary && restoredUniverses.length > 0) {
+        description += ` Também voltou para ${restoredUniverses.join(", ")} e foi adicionada à sua biblioteca.`;
+      } else if (restoredUniverses.length > 0) {
+        description += ` Também voltou a ficar visível em: ${restoredUniverses.join(", ")}.`;
+      }
 
       toast.add({
         title: "Recomendação restaurada",
-        description: `"${item.title}" voltou a ser elegível para as suas recomendações.`,
+        description,
         type: "success",
       });
     } catch (err) {
@@ -184,7 +196,8 @@ export default function ProfilePage() {
           </div>
           <p className="text-sm text-muted-foreground mt-1">
             Obras que você marcou como <strong>&quot;Não tenho interesse&quot;</strong>. Elas ficam em repouso (snooze) temporário
-            por 6 meses e não aparecem nos seus carrosséis de Explorar. Você pode restaurá-las a qualquer momento.
+            por 6 meses, não aparecem nos seus carrosséis de Explorar e também não são adicionadas automaticamente pelos universos
+            que você segue. Você pode restaurá-las a qualquer momento.
           </p>
         </div>
 
@@ -255,6 +268,11 @@ export default function ProfilePage() {
                       <Calendar className="w-3 h-3 text-zinc-500" />
                       Oculto até: {formatDate(item.expires_at)}
                     </p>
+                    {item.hidden_in_universes && item.hidden_in_universes.length > 0 && (
+                      <p className="text-[10px] text-purple-300/90 mt-1 line-clamp-1" title={`Também oculto em: ${item.hidden_in_universes.join(", ")}`}>
+                        Também oculto em: {item.hidden_in_universes.join(", ")}
+                      </p>
+                    )}
                   </div>
 
                   <Button

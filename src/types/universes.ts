@@ -11,6 +11,8 @@ export interface UniverseFollowedItem {
   status?: string | null;
   rating?: number | null;
   is_ignored?: boolean;
+  ignored_origin?: 'universe' | 'recommendation' | string | null;
+  is_dismissed_in_recs?: boolean;
   is_recap?: boolean;
 }
 

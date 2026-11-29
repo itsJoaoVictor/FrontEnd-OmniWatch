@@ -35,6 +35,7 @@ import { toast } from "@/components/ui/toast";
 import { AddToListButton } from "@/components/shared/AddToListButton";
 import { FavoriteButton } from "@/components/shared/FavoriteButton";
 import { useMyListStore } from "@/store/useMyListStore";
+import { useExploreStore } from "@/store/useExploreStore";
 
 const STATUS_LABEL: Record<string, string> = {
   completed: "Assistido",
@@ -152,6 +153,13 @@ export default function UniversePage() {
         });
       }
 
+      if (nextIgnored) {
+        useExploreStore.getState().dismissItem(item.tmdb_id);
+        useExploreStore.getState().invalidateFeedCache();
+      } else {
+        useExploreStore.getState().invalidateFeedCache();
+      }
+
       setUniverse((prev) => {
         if (!prev) return null;
         const updatedItems = prev.items.map((it) =>
@@ -159,6 +167,8 @@ export default function UniversePage() {
             ? {
                 ...it,
                 is_ignored: nextIgnored,
+                ignored_origin: nextIgnored ? "universe" : null,
+                is_dismissed_in_recs: nextIgnored ? it.is_dismissed_in_recs : false,
                 status: res.removed_from_library ? null : it.status,
               }
             : it
@@ -703,7 +713,10 @@ export default function UniversePage() {
                         <div className="absolute bottom-2 left-2 flex flex-col gap-1">
                           {item.is_ignored ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-semibold bg-slate-950/90 text-slate-300 border border-slate-700 backdrop-blur-sm px-2 py-0.5 rounded-full shadow-md">
-                              <Ban className="w-3 h-3 text-slate-400" /> Ignorado
+                              <Ban className="w-3 h-3 text-slate-400" />{" "}
+                              {item.ignored_origin === "recommendation"
+                                ? "Oculto via Recomendações"
+                                : "Ignorado"}
                             </span>
                           ) : (
                             <span className="text-[11px] font-medium bg-background/80 backdrop-blur-sm px-2 py-0.5 rounded-full">

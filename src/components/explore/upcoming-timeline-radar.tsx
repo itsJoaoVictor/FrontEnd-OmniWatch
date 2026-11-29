@@ -413,7 +413,7 @@ export const UpcomingTimelineRadar = memo(function UpcomingTimelineRadar({
       setDismissedIds((prev) => new Set(prev).add(numericId));
 
       try {
-        await api.post("/api/recommendations/dismiss", {
+        const res = await api.post("/api/recommendations/dismiss", {
           tmdb_id: numericId,
           media_type: item.media_type,
           title: displayTitle,
@@ -421,9 +421,15 @@ export const UpcomingTimelineRadar = memo(function UpcomingTimelineRadar({
           days_snooze: 180,
         });
 
+        const hiddenUniverses: string[] = res.data?.hidden_in_universes || [];
+        const extraText =
+          hiddenUniverses.length > 0
+            ? ` Oculta também em: ${hiddenUniverses.join(", ")}.`
+            : "";
+
         toast.add({
           title: "Lançamento dispensado",
-          description: `"${displayTitle}" foi ocultado das suas recomendações por 6 meses.`,
+          description: `"${displayTitle}" foi ocultado das suas recomendações por 6 meses.${extraText}`,
           type: "info",
         });
       } catch (err) {

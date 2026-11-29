@@ -56,7 +56,7 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
     setHiddenIds((prev) => new Set(prev).add(item.id));
 
     try {
-      await api.post("/api/recommendations/dismiss", {
+      const res = await api.post("/api/recommendations/dismiss", {
         tmdb_id: item.id,
         media_type: item.media_type,
         title: displayTitle,
@@ -64,9 +64,15 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
         days_snooze: 180,
       });
 
+      const hiddenUniverses: string[] = res.data?.hidden_in_universes || [];
+      const extraText =
+        hiddenUniverses.length > 0
+          ? ` Oculta também em: ${hiddenUniverses.join(", ")}.`
+          : "";
+
       toast.add({
         title: "Recomendação dispensada",
-        description: `"${displayTitle}" foi ocultada das suas recomendações por 6 meses.`,
+        description: `"${displayTitle}" foi ocultada das suas recomendações por 6 meses.${extraText}`,
         type: "info",
       });
     } catch (err) {

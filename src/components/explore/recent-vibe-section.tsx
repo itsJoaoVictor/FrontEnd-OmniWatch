@@ -61,7 +61,7 @@ export function RecentVibeSection() {
     setHiddenIds((prev) => new Set(prev).add(item.id));
 
     try {
-      await api.post("/api/recommendations/dismiss", {
+      const res = await api.post("/api/recommendations/dismiss", {
         tmdb_id: item.id,
         media_type: mediaType,
         title: displayTitle,
@@ -69,9 +69,15 @@ export function RecentVibeSection() {
         days_snooze: 180,
       });
 
+      const hiddenUniverses: string[] = res.data?.hidden_in_universes || [];
+      const extraText =
+        hiddenUniverses.length > 0
+          ? ` Oculta também em: ${hiddenUniverses.join(", ")}.`
+          : "";
+
       toast.add({
         title: "Sugestão ocultada",
-        description: `"${displayTitle}" não aparecerá nas suas recomendações pelos próximos 6 meses.`,
+        description: `"${displayTitle}" não aparecerá nas suas recomendações pelos próximos 6 meses.${extraText}`,
         type: "info",
       });
     } catch (err) {
