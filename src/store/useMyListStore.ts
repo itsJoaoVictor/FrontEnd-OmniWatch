@@ -4,6 +4,7 @@ import { api } from '@/lib/axios';
 import { resilientFetch } from '@/lib/resilient-fetch';
 import { toast } from '@/components/ui/toast';
 import { isFutureDate } from '@/lib/dateUtils';
+import { useExploreStore } from '@/store/useExploreStore';
 import {
   removeUpToDateShowFromCache,
   addUpToDateShowToCache,
@@ -541,6 +542,9 @@ export const useMyListStore = create<MyListStore>()(
           }
         }
       }));
+
+      // Invalida o throttle local do Explorar para que a próxima visita receba as recomendações já repostas
+      useExploreStore.getState().invalidateFeedCache();
 
       if (data.status === 'upcoming') {
         toast.add({

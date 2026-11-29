@@ -50,12 +50,17 @@ interface ExploreStoreState {
     excludeIds: number[]
   ) => Promise<{ refreshed: boolean; count: number }>;
 
-  // Ejeção/dispensa otimista instantânea
+  // Ejeção/dispensa otimista instantânea (com reposição silenciosa se cair abaixo do mínimo)
   dismissItem: (itemId: number) => void;
+
+  // Invalida o throttle local para forçar revalidação na próxima visita ao Explorar
+  invalidateFeedCache: () => void;
 
   // Reset do store
   clearStore: () => void;
 }
+
+const MIN_EXPLORE_PER_TYPE = 8;
 
 // Promessa em voo para deduplicação absoluta no frontend (Single-Flight Pattern)
 let inflightFeedPromise: Promise<void> | null = null;
@@ -134,8 +139,15 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
             lastFetchedPersonas: nowTs,
           });
 
-          // Se o backend sinalizou recálculo de cura em andamento (seção vazia em aquecimento), reconsulta silenciosamente
-          const missingSection = vibe.length === 0 || (upMovies.length === 0 && upSeries.length === 0);
+          // Se o backend sinalizou recálculo de cura em andamento (seção vazia ou abaixo do mínimo), reconsulta silenciosamente
+          const nextExplore = res.data.explore || [];
+          const exploreMoviesCount = nextExplore.filter((i) => i.media_type === "movie").length;
+          const exploreTvCount = nextExplore.filter((i) => i.media_type === "tv").length;
+          const missingSection =
+            vibe.length === 0 ||
+            (upMovies.length === 0 && upSeries.length === 0) ||
+            (exploreMoviesCount > 0 && exploreMoviesCount < MIN_EXPLORE_PER_TYPE) ||
+            (exploreTvCount > 0 && exploreTvCount < MIN_EXPLORE_PER_TYPE);
           if (res.data.is_stale && missingSection && autoHealAttempts < 3) {
             autoHealAttempts += 1;
             if (autoHealTimer) clearTimeout(autoHealTimer);
@@ -226,6 +238,10 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
   },
 
   dismissItem: (itemId: number) => {
+    const prevExplore = get().exploreItems;
+    const hadMovies = prevExplore.some((i) => i.media_type === "movie");
+    const hadSeries = prevExplore.some((i) => i.media_type === "tv");
+
     set((state) => ({
       exploreItems: state.exploreItems.filter((i) => i.id !== itemId),
       recentVibeItems: state.recentVibeItems.filter((i) => i.id !== itemId),
@@ -237,7 +253,25 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
         ...p,
         recommendations: p.recommendations ? p.recommendations.filter((i) => i.id !== itemId) : [],
       })),
+      lastFetchedFeed: null,
+      lastFetchedExplore: null,
     }));
+
+    const nextExplore = get().exploreItems;
+    const moviesCount = nextExplore.filter((i) => i.media_type === "movie").length;
+    const seriesCount = nextExplore.filter((i) => i.media_type === "tv").length;
+    if ((hadMovies && moviesCount < MIN_EXPLORE_PER_TYPE) || (hadSeries && seriesCount < MIN_EXPLORE_PER_TYPE)) {
+      get().fetchFeed(true);
+    }
+  },
+
+  invalidateFeedCache: () => {
+    set({
+      lastFetchedFeed: null,
+      lastFetchedExplore: null,
+      lastFetchedUpcoming: null,
+      lastFetchedPersonas: null,
+    });
   },
 
   clearStore: () => {
