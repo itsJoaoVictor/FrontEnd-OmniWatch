@@ -55,6 +55,8 @@ interface MyListStore {
   items: Record<string | number, SavedItem>;
   episodeProgress: Record<number, EpisodeProgress[]>;
   isLoading: boolean;
+  listRevision: number;
+  hydrateItems: (items: SavedItem[]) => void;
   fetchMyList: (statusFilter?: string) => Promise<void>;
   fetchProgress: (tmdb_id: number) => Promise<void>;
   toggleEpisode: (tmdb_id: number, season: number, episode: number, isWatched: boolean) => Promise<void>;
@@ -138,6 +140,35 @@ export const useMyListStore = create<MyListStore>()(
       items: {},
       episodeProgress: {},
       isLoading: false,
+      listRevision: 0,
+
+      hydrateItems: (incomingItems: SavedItem[]) => {
+        if (!Array.isArray(incomingItems) || incomingItems.length === 0) return;
+        const nextCorrections: Record<number, { season: number; episode: number }> = {};
+        const patch: Record<string | number, SavedItem> = {};
+        for (const rawItem of incomingItems) {
+          if (!rawItem || !rawItem.tmdb_id) continue;
+          const reconciled = reconcileTvItemDate(rawItem);
+          patch[reconciled.tmdb_id] = reconciled;
+          if (reconciled.is_up_to_date === true) {
+            addUpToDateShowToCache(reconciled.tmdb_id);
+          } else if (reconciled.is_up_to_date === false) {
+            removeUpToDateShowFromCache(reconciled.tmdb_id);
+          }
+          if (reconciled.next_episode?.season_number && reconciled.next_episode?.episode_number) {
+            nextCorrections[reconciled.tmdb_id] = {
+              season: reconciled.next_episode.season_number,
+              episode: reconciled.next_episode.episode_number,
+            };
+          }
+        }
+        if (Object.keys(nextCorrections).length > 0) {
+          saveCorrectedEpisodesToCache(nextCorrections);
+        }
+        set((state) => ({
+          items: { ...state.items, ...patch },
+        }));
+      },
       
       fetchMyList: async (statusFilter?: string) => {
         const filterKey = statusFilter || '';
@@ -527,6 +558,7 @@ export const useMyListStore = create<MyListStore>()(
       });
       // Update with the real internal ID and media from DB
       set((state) => ({
+        listRevision: state.listRevision + 1,
         items: {
           ...state.items,
           [numericTmdbId]: {
@@ -613,6 +645,7 @@ export const useMyListStore = create<MyListStore>()(
       set((state) => {
         const currentItem = state.items[tmdb_id] || item;
         return {
+          listRevision: state.listRevision + 1,
           items: {
             ...state.items,
             [tmdb_id]: { 
@@ -689,6 +722,7 @@ export const useMyListStore = create<MyListStore>()(
         set((state) => {
           const currentItem = state.items[tmdb_id] || item;
           return {
+            listRevision: state.listRevision + 1,
             items: {
               ...state.items,
               [tmdb_id]: {
@@ -1035,6 +1069,7 @@ export const useMyListStore = create<MyListStore>()(
       set((state) => {
         const currentItem = state.items[tmdb_id] || item;
         return {
+          listRevision: state.listRevision + 1,
           items: {
             ...state.items,
             [tmdb_id]: {
@@ -1109,6 +1144,7 @@ export const useMyListStore = create<MyListStore>()(
       await resilientFetch(`/api/my-list/${item.id}`, {
         method: 'DELETE',
       });
+      set((state) => ({ listRevision: state.listRevision + 1 }));
     } catch (error) {
       console.error('Failed to remove from list', error);
       // Revert

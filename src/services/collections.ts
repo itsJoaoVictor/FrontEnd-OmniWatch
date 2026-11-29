@@ -21,8 +21,12 @@ export async function unfollowCollection(tmdbId: number): Promise<{ success: boo
   return res.data;
 }
 
-export async function getFollowedCollections(): Promise<UserFollowedCollection[]> {
-  const res = await api.get<UserFollowedCollection[]>('/api/collections/following');
+export async function getFollowedCollections(
+  sortBy: 'recent' | 'progress_desc' | 'name_asc' = 'recent'
+): Promise<UserFollowedCollection[]> {
+  const res = await api.get<UserFollowedCollection[]>('/api/collections/following', {
+    params: { sort_by: sortBy },
+  });
   return res.data;
 }
 

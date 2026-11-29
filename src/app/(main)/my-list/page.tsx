@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo, Suspense } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMyListStore, ListStatus, SavedItem } from '@/store/useMyListStore';
+import { fetchMyListPage, MyListCounts, MyListSortBy } from '@/services/myList';
 import { LibraryCard } from '@/components/library/LibraryCard';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -21,18 +22,36 @@ import {
 import { UserFollowedUniverse, UniverseSuggestion } from '@/types/universes';
 import { FollowedUniverseCard } from '@/components/universes/FollowedUniverseCard';
 import { UniverseSuggestionCard } from '@/components/universes/UniverseSuggestionCard';
-import { Layers, Globe, Compass, Star, StarOff, CheckCircle2, Clock, Play, Heart, Sparkles, ChevronDown, ChevronUp, Search, X, XCircle, EyeOff, ArrowUpDown, LayoutGrid, Film, Tv, Bookmark, Check, Send } from 'lucide-react';
+import { Layers, Globe, Compass, Star, StarOff, CheckCircle2, Clock, Play, Heart, Sparkles, ChevronDown, ChevronUp, Search, X, XCircle, EyeOff, ArrowUpDown, LayoutGrid, Film, Tv, Bookmark, Check, Send, Loader2 } from 'lucide-react';
 import { useImagePreloader } from '@/hooks/useImagePreloader';
 import { MEDIA_STATUS_CONFIG } from '@/lib/mediaStatus';
 import { cn } from '@/lib/utils';
 import { RecommendationsTab } from '@/components/library/RecommendationsTab';
 import { friendsService } from '@/services/friendsService';
 
+const PAGE_SIZE = 24;
+
+const DEFAULT_COUNTS: MyListCounts = {
+  all: 0,
+  plan_to_watch: 0,
+  upcoming: 0,
+  watching: 0,
+  completed: 0,
+  dropped: 0,
+  favorites: 0,
+  base_total: 0,
+  rated: 0,
+  unrated: 0,
+  up_to_date: 0,
+  pending: 0,
+  has_series: false,
+};
+
 const VALID_TABS = ['all', 'movie', 'tv', 'collections', 'universes', 'recommendations'] as const;
 type MediaTabType = (typeof VALID_TABS)[number];
 
 const VALID_SORTS = ['recent', 'rating_desc', 'rating_asc', 'release_date_desc', 'release_date_asc', 'title_asc', 'title_desc'] as const;
-export type SortByType = (typeof VALID_SORTS)[number];
+export type SortByType = MyListSortBy;
 
 const VALID_STATUSES = ['all', 'plan_to_watch', 'watching', 'completed', 'dropped', 'upcoming'] as const;
 type StatusFilterType = (typeof VALID_STATUSES)[number];
@@ -53,7 +72,7 @@ function MyListContent() {
   const progressParam = searchParams.get('progress');
   const favoriteParam = searchParams.get('favorites') === 'true';
 
-  const { items, isLoading, fetchMyList } = useMyListStore();
+  const { items: storeItems, listRevision, hydrateItems } = useMyListStore();
   const [mediaTab, setMediaTab] = useState<MediaTabType>(() => {
     return VALID_TABS.includes(tabParam as any) ? (tabParam as MediaTabType) : 'all';
   });
@@ -61,10 +80,27 @@ function MyListContent() {
     return VALID_STATUSES.includes(statusParam as any) ? (statusParam as StatusFilterType) : 'all';
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortByType>(() => {
     return VALID_SORTS.includes(sortParam as any) ? (sortParam as SortByType) : 'recent';
   });
   const [isSuggestionsBannerDismissed, setIsSuggestionsBannerDismissed] = useState(false);
+
+  // Estado paginado vindo diretamente do backend (com ordenação + scroll infinito)
+  const [paginatedItems, setPaginatedItems] = useState<SavedItem[]>([]);
+  const [totalItems, setTotalItems] = useState<number>(0);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(true);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
+  const [counts, setCounts] = useState<MyListCounts>(DEFAULT_COUNTS);
+
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isFetchingMoreRef = useRef<boolean>(false);
+  const loadedCountRef = useRef<number>(PAGE_SIZE);
+  const lastRevisionRef = useRef<number>(listRevision);
+  const lastQueryKeyRef = useRef<string>('');
 
   // Sub-filters for rating & progress & favorites inicializados a partir da URL
   const [ratingFilter, setRatingFilter] = useState<RatingFilterType>(() => {
@@ -176,21 +212,217 @@ function MyListContent() {
     });
   };
 
+  // Debounce da busca para evitar excesso de requisições ao backend
   useEffect(() => {
-    fetchMyList();
-  }, [fetchMyList]);
+    if (!searchQuery.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const isMediaTab = mediaTab === 'all' || mediaTab === 'movie' || mediaTab === 'tv';
+
+  const fetchFirstPage = useCallback(
+    async (options?: { silent?: boolean; preserveLoadedCount?: boolean }) => {
+      if (!isMediaTab) return;
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      isFetchingMoreRef.current = false;
+
+      const pagesLoaded = Math.min(4, Math.max(1, Math.ceil(loadedCountRef.current / PAGE_SIZE)));
+      const effectivePageSize = options?.preserveLoadedCount
+        ? pagesLoaded * PAGE_SIZE
+        : PAGE_SIZE;
+
+      if (!options?.silent) {
+        setIsLoadingInitial(true);
+      }
+
+      try {
+        const res = await fetchMyListPage(
+          {
+            page: 1,
+            pageSize: effectivePageSize,
+            sortBy,
+            mediaType: mediaTab,
+            status: statusFilter,
+            favorites: favoriteFilter,
+            ratingFilter,
+            progressFilter: watchProgressFilter,
+            search: debouncedSearch,
+          },
+          controller.signal
+        );
+
+        if (controller.signal.aborted) return;
+
+        setPaginatedItems(res.items);
+        setTotalItems(res.total);
+        setCurrentPage(Math.max(1, Math.ceil(res.items.length / PAGE_SIZE)));
+        setHasMore(res.has_more);
+        setCounts(res.counts);
+        loadedCountRef.current = Math.max(PAGE_SIZE, res.items.length);
+        hydrateItems(res.items);
+      } catch (err: unknown) {
+        const errorObj = err as { name?: string; code?: string };
+        if (errorObj?.name === 'CanceledError' || errorObj?.name === 'AbortError' || errorObj?.code === 'ERR_CANCELED') {
+          return;
+        }
+        console.error('Failed to fetch paginated my list:', err);
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingInitial(false);
+        }
+      }
+    },
+    [
+      isMediaTab,
+      mediaTab,
+      statusFilter,
+      sortBy,
+      favoriteFilter,
+      ratingFilter,
+      watchProgressFilter,
+      debouncedSearch,
+      hydrateItems,
+    ]
+  );
+
+  // Recarrega página 1 quando filtros/ordenação/busca mudam ou quando há mutação na store
+  useEffect(() => {
+    if (!isMediaTab) return;
+    const queryKey = JSON.stringify([
+      mediaTab,
+      statusFilter,
+      sortBy,
+      favoriteFilter,
+      ratingFilter,
+      watchProgressFilter,
+      debouncedSearch,
+    ]);
+    const isMutationOnly =
+      lastQueryKeyRef.current === queryKey && lastRevisionRef.current !== listRevision;
+    lastQueryKeyRef.current = queryKey;
+    lastRevisionRef.current = listRevision;
+
+    fetchFirstPage({
+      silent: isMutationOnly,
+      preserveLoadedCount: isMutationOnly,
+    });
+  }, [
+    isMediaTab,
+    mediaTab,
+    statusFilter,
+    sortBy,
+    favoriteFilter,
+    ratingFilter,
+    watchProgressFilter,
+    debouncedSearch,
+    listRevision,
+    fetchFirstPage,
+  ]);
+
+  const loadMoreItems = useCallback(async () => {
+    if (
+      !isMediaTab ||
+      !hasMore ||
+      isLoadingInitial ||
+      isLoadingMore ||
+      isFetchingMoreRef.current
+    ) {
+      return;
+    }
+
+    isFetchingMoreRef.current = true;
+    setIsLoadingMore(true);
+    const nextPage = currentPage + 1;
+
+    try {
+      const res = await fetchMyListPage({
+        page: nextPage,
+        pageSize: PAGE_SIZE,
+        sortBy,
+        mediaType: mediaTab,
+        status: statusFilter,
+        favorites: favoriteFilter,
+        ratingFilter,
+        progressFilter: watchProgressFilter,
+        search: debouncedSearch,
+      });
+
+      setPaginatedItems((prev) => {
+        const seen = new Set(prev.map((it) => it.id || `${it.media_type}_${it.tmdb_id}`));
+        const appended = res.items.filter(
+          (it) => !seen.has(it.id || `${it.media_type}_${it.tmdb_id}`)
+        );
+        const merged = [...prev, ...appended];
+        loadedCountRef.current = Math.max(PAGE_SIZE, merged.length);
+        return merged;
+      });
+      setCurrentPage(nextPage);
+      setTotalItems(res.total);
+      setHasMore(res.has_more);
+      hydrateItems(res.items);
+    } catch (err) {
+      console.error('Failed to load more my list items:', err);
+    } finally {
+      setIsLoadingMore(false);
+      isFetchingMoreRef.current = false;
+    }
+  }, [
+    isMediaTab,
+    hasMore,
+    isLoadingInitial,
+    isLoadingMore,
+    currentPage,
+    sortBy,
+    mediaTab,
+    statusFilter,
+    favoriteFilter,
+    ratingFilter,
+    watchProgressFilter,
+    debouncedSearch,
+    hydrateItems,
+  ]);
+
+  // Infinite Scroll via IntersectionObserver
+  useEffect(() => {
+    if (!isMediaTab || !hasMore || isLoadingInitial) return;
+    const sentinel = loadMoreRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMoreItems();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [isMediaTab, hasMore, isLoadingInitial, loadMoreItems]);
 
   const loadCollections = useCallback(async () => {
     try {
       setIsLoadingCollections(true);
-      const data = await getFollowedCollections();
+      const data = await getFollowedCollections(collectionsSort);
       setCollections(data);
     } catch (err) {
       console.error('Failed to load collections:', err);
     } finally {
       setIsLoadingCollections(false);
     }
-  }, []);
+  }, [collectionsSort]);
 
   const loadSuggestions = useCallback(async () => {
     try {
@@ -207,14 +439,14 @@ function MyListContent() {
   const loadUniverses = useCallback(async () => {
     try {
       setIsLoadingUniverses(true);
-      const data = await getFollowedUniverses();
+      const data = await getFollowedUniverses(universesSort);
       setUniverses(data);
     } catch (err) {
       console.error('Failed to load universes:', err);
     } finally {
       setIsLoadingUniverses(false);
     }
-  }, []);
+  }, [universesSort]);
 
   const loadUniverseSuggestions = useCallback(async () => {
     try {
@@ -268,7 +500,7 @@ function MyListContent() {
   function handleFollowSuggestion(tmdbId: number) {
     setSuggestions((prev) => prev.filter((s) => s.tmdb_id !== tmdbId));
     loadCollections();
-    fetchMyList();
+    fetchFirstPage({ silent: true });
   }
 
   function handleDismissSuggestion(tmdbId: number) {
@@ -284,7 +516,7 @@ function MyListContent() {
   function handleFollowUniverseSuggestion(universeKey: string) {
     setUniverseSuggestions((prev) => prev.filter((s) => s.universe_key !== universeKey));
     loadUniverses();
-    fetchMyList();
+    fetchFirstPage({ silent: true });
   }
 
   function handleDismissUniverseSuggestion(universeKey: string) {
@@ -478,95 +710,22 @@ function MyListContent() {
     }
   }, [searchParams, watchProgressFilter]);
 
-  // Convert dictionary to array for mapping and guarantee unique items
-  const itemsArray = useMemo(() => {
-    const seen = new Set<string>();
-    const list: SavedItem[] = [];
-    for (const item of Object.values(items)) {
-      if (!item || (!item.tmdb_id && !item.id)) continue;
-      const key = `${item.media_type || 'movie'}_${item.tmdb_id || item.id}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        list.push(item);
-      }
-    }
-    return list;
-  }, [items]);
-
-  // Base items for the active mediaTab (all, movie, tv) and search (used to calculate status counts)
-  const mediaFilteredItems = useMemo(() => {
-    return itemsArray.filter((item) => {
-      if (!item || (!item.tmdb_id && !item.id)) return false;
-      if (mediaTab !== 'all' && item.media_type !== mediaTab) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        if (!(item.title || '').toLowerCase().includes(q)) return false;
-      }
-      return true;
+  // Mescla atualizações otimistas da store global (favoritar, nota, status) preservando a ordem exata do backend
+  const displayedItems = useMemo(() => {
+    return paginatedItems.map((item) => {
+      const live = storeItems[item.tmdb_id];
+      return live ? { ...item, ...live } : item;
     });
-  }, [itemsArray, mediaTab, searchQuery]);
+  }, [paginatedItems, storeItems]);
 
-  const statusCounts = useMemo(() => {
-    const counts = {
-      all: mediaFilteredItems.length,
-      plan_to_watch: 0,
-      upcoming: 0,
-      watching: 0,
-      completed: 0,
-      dropped: 0,
-      favorites: 0,
-    };
-    for (const item of mediaFilteredItems) {
-      if (item.status && counts[item.status as keyof typeof counts] !== undefined) {
-        counts[item.status as keyof typeof counts]++;
-      }
-      if (item.is_favorite) {
-        counts.favorites++;
-      }
-    }
-    return counts;
-  }, [mediaFilteredItems]);
+  const statusCounts = counts;
+  const unratedCount = counts.unrated;
+  const ratedCount = counts.rated;
+  const upToDateCount = counts.up_to_date;
+  const pendingCount = counts.pending;
+  const hasSeries = counts.has_series;
 
-  // Base filtered by mediaTab, statusFilter, and searchQuery (for counts)
-  const baseItems = useMemo(() => {
-    return itemsArray.filter((item) => {
-      if (!item || (!item.tmdb_id && !item.id)) return false;
-      if (mediaTab !== 'all' && item.media_type !== mediaTab) return false;
-      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        if (!(item.title || '').toLowerCase().includes(q)) return false;
-      }
-      return true;
-    });
-  }, [itemsArray, mediaTab, statusFilter, searchQuery]);
-
-  const unratedCount = baseItems.filter((i) => !i.rating || i.rating === 0).length;
-  const ratedCount = baseItems.filter((i) => typeof i.rating === 'number' && i.rating > 0).length;
-  const upToDateCount = baseItems.filter((i) => i.media_type === 'tv' && i.is_up_to_date === true).length;
-  const pendingCount = baseItems.filter((i) => i.media_type === 'tv' && i.is_up_to_date === false).length;
-  const favoriteCount = baseItems.filter((i) => i.is_favorite).length;
-  const hasSeries = baseItems.some((i) => i.media_type === 'tv');
-
-  // Filter items
-  const filteredItems = useMemo(() => {
-    return baseItems.filter((item) => {
-      // 1. Filter by favorites
-      if (favoriteFilter && !item.is_favorite) return false;
-
-      // 2. Filter by rating
-      if (ratingFilter === 'unrated' && (item.rating && item.rating > 0)) return false;
-      if (ratingFilter === 'rated' && (!item.rating || item.rating === 0)) return false;
-
-      // 3. Filter by watch progress (for watching series)
-      if (watchProgressFilter === 'up_to_date' && (!item.is_up_to_date || item.media_type !== 'tv')) return false;
-      if (watchProgressFilter === 'pending' && (item.is_up_to_date || item.media_type !== 'tv')) return false;
-
-      return true;
-    });
-  }, [baseItems, favoriteFilter, ratingFilter, watchProgressFilter]);
-
-  // Filter collections and suggestions by search query, status and sorting
+  // Filter collections and suggestions by search query and status (ordenação já vem do backend)
   const filteredCollections = useMemo(() => {
     return collections.filter((c) => {
       if (!searchQuery.trim()) return true;
@@ -583,29 +742,21 @@ function MyListContent() {
   }, [filteredCollections]);
 
   const displayedCollections = useMemo(() => {
-    let list = [...filteredCollections];
-
     if (collectionsFilter === 'completed') {
-      list = list.filter((c) => c.total_movies > 0 && c.watched_movies === c.total_movies);
-    } else if (collectionsFilter === 'in_progress') {
-      list = list.filter((c) => c.total_movies > 0 && c.watched_movies < c.total_movies);
+      return filteredCollections.filter((c) => c.total_movies > 0 && c.watched_movies === c.total_movies);
     }
-
-    if (collectionsSort === 'progress_desc') {
-      list.sort((a, b) => b.completion_percentage - a.completion_percentage);
-    } else if (collectionsSort === 'name_asc') {
-      list.sort((a, b) => a.name.localeCompare(b.name));
+    if (collectionsFilter === 'in_progress') {
+      return filteredCollections.filter((c) => c.total_movies > 0 && c.watched_movies < c.total_movies);
     }
-
-    return list;
-  }, [filteredCollections, collectionsFilter, collectionsSort]);
+    return filteredCollections;
+  }, [filteredCollections, collectionsFilter]);
 
   const filteredSuggestions = suggestions.filter((s) => {
     if (!searchQuery.trim()) return true;
     return s.name.toLowerCase().includes(searchQuery.toLowerCase().trim());
   });
 
-  // Filter universes and universe suggestions by search query, status and sorting
+  // Filter universes and universe suggestions by search query and status (ordenação já vem do backend)
   const filteredUniverses = useMemo(() => {
     return universes.filter((u) => {
       if (!searchQuery.trim()) return true;
@@ -628,34 +779,20 @@ function MyListContent() {
   }, [filteredUniverses]);
 
   const displayedUniverses = useMemo(() => {
-    let list = [...filteredUniverses];
-
     if (universesFilter === 'completed') {
-      list = list.filter((u) => {
+      return filteredUniverses.filter((u) => {
         const activeTotal = u.active_items !== undefined ? u.active_items : Math.max(0, u.total_items - (u.ignored_items_count || 0));
         return activeTotal > 0 && u.watched_items >= activeTotal;
       });
-    } else if (universesFilter === 'in_progress') {
-      list = list.filter((u) => {
+    }
+    if (universesFilter === 'in_progress') {
+      return filteredUniverses.filter((u) => {
         const activeTotal = u.active_items !== undefined ? u.active_items : Math.max(0, u.total_items - (u.ignored_items_count || 0));
         return activeTotal > 0 && u.watched_items < activeTotal;
       });
     }
-
-    if (universesSort === 'progress_desc') {
-      list.sort((a, b) => {
-        const totalA = a.active_items !== undefined ? a.active_items : Math.max(0, a.total_items - (a.ignored_items_count || 0));
-        const totalB = b.active_items !== undefined ? b.active_items : Math.max(0, b.total_items - (b.ignored_items_count || 0));
-        const pctA = totalA > 0 ? a.watched_items / totalA : 0;
-        const pctB = totalB > 0 ? b.watched_items / totalB : 0;
-        return pctB - pctA;
-      });
-    } else if (universesSort === 'name_asc') {
-      list.sort((a, b) => a.name.localeCompare(b.name));
-    }
-
-    return list;
-  }, [filteredUniverses, universesFilter, universesSort]);
+    return filteredUniverses;
+  }, [filteredUniverses, universesFilter]);
 
   const filteredUniverseSuggestions = useMemo(() => {
     return universeSuggestions.filter((s) => {
@@ -664,54 +801,8 @@ function MyListContent() {
     });
   }, [universeSuggestions, searchQuery]);
 
-  // Sort items according to selected sortBy
-  const sortedItems = useMemo(() => {
-    if (sortBy === 'recent') return filteredItems;
-    return [...filteredItems].sort((a, b) => {
-      if (sortBy === 'rating_desc') {
-        const rA = a.rating || 0;
-        const rB = b.rating || 0;
-        if (rA === 0 && rB > 0) return 1;
-        if (rB === 0 && rA > 0) return -1;
-        if (rB !== rA) return rB - rA;
-        return (a.title || '').localeCompare(b.title || '');
-      }
-      if (sortBy === 'rating_asc') {
-        const rA = a.rating || 0;
-        const rB = b.rating || 0;
-        if (rA === 0 && rB > 0) return 1;
-        if (rB === 0 && rA > 0) return -1;
-        if (rA !== rB) return rA - rB;
-        return (a.title || '').localeCompare(b.title || '');
-      }
-      if (sortBy === 'release_date_desc') {
-        const dA = a.release_date ? new Date(a.release_date).getTime() : 0;
-        const dB = b.release_date ? new Date(b.release_date).getTime() : 0;
-        if (dA === 0 && dB > 0) return 1;
-        if (dB === 0 && dA > 0) return -1;
-        if (dB !== dA) return dB - dA;
-        return (a.title || '').localeCompare(b.title || '');
-      }
-      if (sortBy === 'release_date_asc') {
-        const dA = a.release_date ? new Date(a.release_date).getTime() : 0;
-        const dB = b.release_date ? new Date(b.release_date).getTime() : 0;
-        if (dA === 0 && dB > 0) return 1;
-        if (dB === 0 && dA > 0) return -1;
-        if (dA !== dB) return dA - dB;
-        return (a.title || '').localeCompare(b.title || '');
-      }
-      if (sortBy === 'title_asc') {
-        return (a.title || '').localeCompare(b.title || '');
-      }
-      if (sortBy === 'title_desc') {
-        return (b.title || '').localeCompare(a.title || '');
-      }
-      return 0;
-    });
-  }, [filteredItems, sortBy]);
-
-  // Pré-carrega em segundo plano os pôsteres dos itens não visíveis (a partir do 13º card)
-  const posterPathsToPreload = sortedItems.map((item) => item.poster_path);
+  // Pré-carrega em segundo plano os pôsteres dos itens carregados não visíveis (a partir do 13º card)
+  const posterPathsToPreload = displayedItems.map((item) => item.poster_path);
   useImagePreloader(posterPathsToPreload, { initialSkip: 12, batchSize: 4 });
 
   return (
@@ -747,14 +838,14 @@ function MyListContent() {
                   ? filteredCollections.length
                   : mediaTab === 'universes'
                   ? filteredUniverses.length
-                  : filteredItems.length
+                  : totalItems
               }
               totalCount={
                 mediaTab === 'collections'
                   ? collections.length
                   : mediaTab === 'universes'
                   ? universes.length
-                  : baseItems.length
+                  : counts.base_total
               }
             />
           </div>
@@ -1671,12 +1762,12 @@ function MyListContent() {
                 <span className={cn("w-2 h-2 rounded-full animate-pulse", statusFilter === 'completed' ? "bg-emerald-500" : "bg-rose-500")} />
                 <span className="text-zinc-200 font-semibold">
                   {statusFilter === 'completed'
-                    ? `${baseItems.length} concluídos`
-                    : `${baseItems.length} em andamento`}
+                    ? `${counts.base_total} concluídos`
+                    : `${counts.base_total} em andamento`}
                 </span>
                 {(ratingFilter !== 'all' || watchProgressFilter !== 'all') && (
                   <span className="text-[11px] text-zinc-500">
-                    • Exibindo {filteredItems.length} {filteredItems.length === 1 ? 'resultado' : 'resultados'}
+                    • Exibindo {totalItems} {totalItems === 1 ? 'resultado' : 'resultados'}
                   </span>
                 )}
               </div>
@@ -1707,7 +1798,7 @@ function MyListContent() {
                         ratingFilter === 'all' ? "bg-zinc-700 text-zinc-100 font-bold" : "bg-zinc-900 text-zinc-500"
                       )}
                     >
-                      {baseItems.length}
+                      {counts.base_total}
                     </span>
                   </button>
 
@@ -1836,7 +1927,7 @@ function MyListContent() {
           {searchQuery.trim() && statusFilter !== 'completed' && statusFilter !== 'watching' && (
             <div className="flex items-center justify-between mb-6 text-xs text-muted-foreground bg-secondary/30 px-3.5 py-2 rounded-xl border border-border/40">
               <span>
-                Exibindo <strong className="text-foreground">{filteredItems.length}</strong> {filteredItems.length === 1 ? 'resultado' : 'resultados'} para &ldquo;<strong className="text-foreground">{searchQuery}</strong>&rdquo;
+                Exibindo <strong className="text-foreground">{totalItems}</strong> {totalItems === 1 ? 'resultado' : 'resultados'} para &ldquo;<strong className="text-foreground">{searchQuery}</strong>&rdquo;
               </span>
               <button
                 type="button"
@@ -1848,13 +1939,13 @@ function MyListContent() {
             </div>
           )}
 
-          {isLoading ? (
+          {isLoadingInitial ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 animate-pulse">
               {Array.from({ length: 12 }).map((_, i) => (
                 <div key={i} className="aspect-[2/3] bg-muted rounded-md" />
               ))}
             </div>
-          ) : sortedItems.length === 0 ? (
+          ) : displayedItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <p className="text-xl text-muted-foreground mb-4">
                 {searchQuery.trim()
@@ -1875,20 +1966,51 @@ function MyListContent() {
               </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4.5">
-              {sortedItems.map((item, index) => {
-                if (!item || (!item.tmdb_id && !item.id)) return null;
-                const key = item.id || `${item.media_type}_${item.tmdb_id}`;
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4.5">
+                {displayedItems.map((item, index) => {
+                  if (!item || (!item.tmdb_id && !item.id)) return null;
+                  const key = item.id || `${item.media_type}_${item.tmdb_id}`;
 
-                return (
-                  <LibraryCard
-                    key={key}
-                    item={item}
-                    priority={index < 12}
-                  />
-                );
-              })}
-            </div>
+                  return (
+                    <LibraryCard
+                      key={key}
+                      item={item}
+                      priority={index < 12}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Sentinela de Infinite Scroll e feedback de paginação */}
+              <div ref={loadMoreRef} className="w-full py-8 flex flex-col items-center justify-center gap-3">
+                {isLoadingMore ? (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                    <span>Carregando mais títulos...</span>
+                  </div>
+                ) : hasMore ? (
+                  <div className="flex flex-col items-center gap-2">
+                    <span className="text-xs text-muted-foreground">
+                      Mostrando {displayedItems.length} de {totalItems} títulos
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={loadMoreItems}
+                      className="text-xs cursor-pointer"
+                    >
+                      Carregar mais
+                    </Button>
+                  </div>
+                ) : totalItems > PAGE_SIZE ? (
+                  <span className="text-xs text-muted-foreground/70">
+                    Todos os {totalItems} títulos carregados
+                  </span>
+                ) : null}
+              </div>
+            </>
           )}
         </>
       )}

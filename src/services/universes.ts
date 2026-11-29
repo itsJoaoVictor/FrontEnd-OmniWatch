@@ -68,8 +68,12 @@ export async function updateUniverseSettings(
   return res.data;
 }
 
-export async function getFollowedUniverses(): Promise<UserFollowedUniverse[]> {
-  const res = await api.get<UserFollowedUniverse[]>('/api/universes/following');
+export async function getFollowedUniverses(
+  sortBy: 'recent' | 'progress_desc' | 'name_asc' = 'recent'
+): Promise<UserFollowedUniverse[]> {
+  const res = await api.get<UserFollowedUniverse[]>('/api/universes/following', {
+    params: { sort_by: sortBy },
+  });
   return res.data;
 }
 
