@@ -89,8 +89,14 @@ export interface UniverseSuggestion {
   poster_path?: string | null;
   backdrop_path?: string | null;
   total_items: number;
+  active_items?: number;
+  watched_items?: number;
+  ignored_items_count?: number;
+  personal_completion_percentage?: number;
   movies_count: number;
   tv_count: number;
+  active_movies_count?: number;
+  active_tv_count?: number;
   collections_count: number;
   items_in_list: number;
   matched_titles: string[];

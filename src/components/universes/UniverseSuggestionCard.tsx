@@ -7,7 +7,7 @@ import { UniverseSuggestion } from "@/types/universes";
 import { followUniverse, dismissUniverseSuggestion } from "@/services/universes";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
-import { Globe, BookmarkPlus, X, Film, Tv, Layers, Check, Eye, Sparkles } from "lucide-react";
+import { Globe, BookmarkPlus, X, Film, Tv, Layers, Check, Eye, Sparkles, Ban } from "lucide-react";
 
 import { UniverseFollowModal } from "@/components/universes/UniverseFollowModal";
 
@@ -32,6 +32,25 @@ export function UniverseSuggestionCard({
     : null;
 
   const detailHref = `/universe/${encodeURIComponent(suggestion.universe_key)}`;
+
+  const activeTotal =
+    suggestion.active_items !== undefined ? suggestion.active_items : suggestion.total_items;
+  const watchedCount = suggestion.watched_items ?? 0;
+  const ignoredCount = suggestion.ignored_items_count ?? 0;
+  const displayMoviesCount =
+    suggestion.active_movies_count !== undefined
+      ? suggestion.active_movies_count
+      : suggestion.movies_count;
+  const displayTvCount =
+    suggestion.active_tv_count !== undefined
+      ? suggestion.active_tv_count
+      : suggestion.tv_count;
+  const personalPct =
+    suggestion.personal_completion_percentage !== undefined
+      ? Math.round(suggestion.personal_completion_percentage)
+      : activeTotal > 0
+      ? Math.round((watchedCount / activeTotal) * 100)
+      : 0;
 
   function handleFollowClick(e: React.MouseEvent) {
     e.preventDefault();
@@ -147,20 +166,29 @@ export function UniverseSuggestionCard({
 
           <div className="flex flex-wrap items-center gap-1.5 mb-3">
             <span className="inline-flex items-center text-xs font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
-              Você tem {suggestion.items_in_list} de {suggestion.total_items} obras
+              {watchedCount > 0
+                ? `${watchedCount} de ${activeTotal} assistidos (${personalPct}%)`
+                : `Você tem ${suggestion.items_in_list} de ${activeTotal} obras`}
             </span>
 
-            {suggestion.movies_count > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground bg-secondary/60 px-2 py-0.5 rounded-full">
-                <Film className="w-3 h-3 text-blue-500" />
-                {suggestion.movies_count} {suggestion.movies_count === 1 ? "filme" : "filmes"}
+            {ignoredCount > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400/90 bg-amber-950/30 border border-amber-800/40 px-2 py-0.5 rounded-full">
+                <Ban className="w-3 h-3" />
+                {ignoredCount} {ignoredCount === 1 ? "ignorado" : "ignorados"}
               </span>
             )}
 
-            {suggestion.tv_count > 0 && (
+            {displayMoviesCount > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground bg-secondary/60 px-2 py-0.5 rounded-full">
+                <Film className="w-3 h-3 text-blue-500" />
+                {displayMoviesCount} {displayMoviesCount === 1 ? "filme" : "filmes"}
+              </span>
+            )}
+
+            {displayTvCount > 0 && (
               <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground bg-secondary/60 px-2 py-0.5 rounded-full">
                 <Tv className="w-3 h-3 text-emerald-500" />
-                {suggestion.tv_count} {suggestion.tv_count === 1 ? "série" : "séries"}
+                {displayTvCount} {displayTvCount === 1 ? "série" : "séries"}
               </span>
             )}
 
