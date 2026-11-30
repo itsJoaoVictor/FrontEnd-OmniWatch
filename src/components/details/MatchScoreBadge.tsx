@@ -2,8 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { Activity, ChevronRight } from "lucide-react";
-import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
+import {
+  getCachedMatchScore,
+  getItemMatchScore,
+} from "@/services/recommendationService";
 import {
   MatchBreakdownSheet,
   type MatchScoreData,
@@ -24,31 +27,22 @@ export function MatchScoreBadge({
   backdropPath,
 }: MatchScoreBadgeProps) {
   const itemKey = `${mediaType}-${tmdbId}`;
+  const initialCached = getCachedMatchScore(mediaType, tmdbId);
   const [state, setState] = useState<{
     key: string;
     data: MatchScoreData | null;
-  } | null>(null);
+  } | null>(() =>
+    initialCached !== undefined ? { key: itemKey, data: initialCached } : null
+  );
   const [openKey, setOpenKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
     async function fetchScore() {
-      let nextData: MatchScoreData | null = null;
-      try {
-        const res = await api.get<MatchScoreData>(
-          `/api/recommendations/score/${mediaType}/${tmdbId}`
-        );
-
-        if (res.status === 200 && res.data && res.data.match_score > 0) {
-          nextData = res.data;
-        }
-      } catch {
-        // Ignora silenciosamente se o usuário não estiver autenticado ou não houver cálculo de score
-      } finally {
-        if (!cancelled) {
-          setState({ key: itemKey, data: nextData });
-        }
+      const nextData = await getItemMatchScore(mediaType, tmdbId);
+      if (!cancelled) {
+        setState({ key: itemKey, data: nextData });
       }
     }
 

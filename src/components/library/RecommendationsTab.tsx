@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { formatDistanceToNow, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -19,13 +19,24 @@ import {
   Inbox,
   Star,
   Trash2,
+  Activity,
+  ChevronRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { PosterImage } from "@/components/shared/PosterImage";
-import { AddToListButton } from "@/components/shared/AddToListButton";
+import {
+  MatchBreakdownSheet,
+  type MatchScoreBreakdown,
+  type MatchScoreData,
+} from "@/components/details/MatchBreakdownSheet";
 import { useMyListStore, SavedItem } from "@/store/useMyListStore";
 import { friendsService } from "@/services/friendsService";
+import {
+  buildMatchScoreKey,
+  getBatchMatchScores,
+  getCachedMatchScore,
+} from "@/services/recommendationService";
 import { FriendRecommendationItem } from "@/types/friends";
 import { cn } from "@/lib/utils";
 
@@ -45,62 +56,147 @@ interface RecommendationsTabProps {
   onPendingCountChange?: (count: number) => void;
 }
 
+interface ActiveMatchBreakdown {
+  tmdbId: number;
+  mediaType: "movie" | "tv";
+  title: string;
+  backdropPath: string | null;
+  breakdown: MatchScoreBreakdown;
+}
+
 export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabProps) {
   const [subTab, setSubTab] = useState<"pending" | "history" | "sent">("pending");
   const [recommendations, setRecommendations] = useState<FriendRecommendationItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [scoresByKey, setScoresByKey] = useState<Record<string, MatchScoreData | null>>({});
+  const [isLoadingScores, setIsLoadingScores] = useState(false);
+  const [activeBreakdown, setActiveBreakdown] = useState<ActiveMatchBreakdown | null>(null);
+  const activeScoreRequestsRef = useRef(0);
 
   const { items: myItems, addToList } = useMyListStore();
 
-  const loadData = useCallback(async (currentSubTab: "pending" | "history" | "sent") => {
+  const handleSubTabChange = (nextTab: "pending" | "history" | "sent") => {
+    if (nextTab === subTab) return;
     setIsLoading(true);
-    try {
-      if (currentSubTab === "sent") {
-        const data = await friendsService.getSentRecommendations("all");
-        setRecommendations(data);
+    setSubTab(nextTab);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadCompatibilityScores(items: FriendRecommendationItem[]) {
+      if (items.length === 0) {
         return;
       }
 
-      const data = await friendsService.getReceivedRecommendations(currentSubTab);
+      // Preenche imediatamente os scores que já estiverem no cache em memória da sessão
+      const cachedSnapshot: Record<string, MatchScoreData | null> = {};
+      let hasUnresolved = false;
+      for (const item of items) {
+        const key = buildMatchScoreKey(item.media_type, item.tmdb_id);
+        const cached = getCachedMatchScore(item.media_type, item.tmdb_id);
+        if (cached !== undefined) {
+          cachedSnapshot[key] = cached;
+        } else {
+          hasUnresolved = true;
+        }
+      }
 
-      if (currentSubTab === "pending") {
-        const currentStoreItems = useMyListStore.getState().items;
-        const alreadySaved = data.filter((rec) =>
-          isRecommendationInList(rec, currentStoreItems, true)
-        );
-        const stillPending = data.filter(
-          (rec) => !isRecommendationInList(rec, currentStoreItems, true)
-        );
+      if (!cancelled && Object.keys(cachedSnapshot).length > 0) {
+        setScoresByKey((prev) => ({ ...prev, ...cachedSnapshot }));
+      }
 
-        if (alreadySaved.length > 0) {
-          await Promise.allSettled(
-            alreadySaved.map((rec) =>
-              friendsService.updateRecommendationStatus(rec.id, "accepted")
-            )
-          );
+      if (!hasUnresolved) {
+        return;
+      }
+
+      activeScoreRequestsRef.current += 1;
+      if (!cancelled) {
+        setIsLoadingScores(true);
+      }
+      try {
+        const batchScores = await getBatchMatchScores(
+          items.map((item) => ({
+            tmdb_id: item.tmdb_id,
+            media_type: item.media_type,
+          }))
+        );
+        if (!cancelled) {
+          setScoresByKey((prev) => ({ ...prev, ...batchScores }));
+        }
+      } finally {
+        activeScoreRequestsRef.current = Math.max(0, activeScoreRequestsRef.current - 1);
+        if (activeScoreRequestsRef.current === 0) {
+          setIsLoadingScores(false);
+        }
+      }
+    }
+
+    async function fetchRecommendationsForTab() {
+      try {
+        if (subTab === "sent") {
+          const data = await friendsService.getSentRecommendations("all");
+          if (!cancelled) {
+            setRecommendations(data);
+          }
+          return;
         }
 
-        setRecommendations(stillPending);
-        onPendingCountChange?.(stillPending.length);
-      } else {
-        setRecommendations(data);
-      }
-    } catch (err) {
-      console.error("Erro ao carregar recomendações:", err);
-      toast.add({
-        title: "Erro",
-        description: "Erro ao carregar indicações de amigos.",
-        type: "error",
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [onPendingCountChange]);
+        const data = await friendsService.getReceivedRecommendations(subTab);
+        let visibleItems = data;
 
-  useEffect(() => {
-    loadData(subTab);
-  }, [subTab, loadData]);
+        if (subTab === "pending") {
+          const currentStoreItems = useMyListStore.getState().items;
+          const alreadySaved = data.filter((rec) =>
+            isRecommendationInList(rec, currentStoreItems, true)
+          );
+          const stillPending = data.filter(
+            (rec) => !isRecommendationInList(rec, currentStoreItems, true)
+          );
+
+          if (alreadySaved.length > 0) {
+            await Promise.allSettled(
+              alreadySaved.map((rec) =>
+                friendsService.updateRecommendationStatus(rec.id, "accepted")
+              )
+            );
+          }
+
+          visibleItems = stillPending;
+          if (!cancelled) {
+            setRecommendations(stillPending);
+            onPendingCountChange?.(stillPending.length);
+          }
+        } else if (!cancelled) {
+          setRecommendations(data);
+        }
+
+        if (!cancelled) {
+          void loadCompatibilityScores(visibleItems);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Erro ao carregar recomendações:", err);
+          toast.add({
+            title: "Erro",
+            description: "Erro ao carregar indicações de amigos.",
+            type: "error",
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void fetchRecommendationsForTab();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, onPendingCountChange]);
 
   // Ação rápida: Adicionar à Minha Lista como "plan_to_watch" (ou confirmar aceite se já estiver na lista)
   const handleQuickAdd = async (rec: FriendRecommendationItem) => {
@@ -243,7 +339,7 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
           <Button
             size="sm"
             variant={subTab === "pending" ? "default" : "outline"}
-            onClick={() => setSubTab("pending")}
+            onClick={() => handleSubTabChange("pending")}
             className="text-xs h-8 rounded-lg"
           >
             <Clock className="w-3.5 h-3.5 mr-1.5" />
@@ -257,7 +353,7 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
           <Button
             size="sm"
             variant={subTab === "history" ? "default" : "outline"}
-            onClick={() => setSubTab("history")}
+            onClick={() => handleSubTabChange("history")}
             className="text-xs h-8 rounded-lg"
           >
             <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
@@ -266,7 +362,7 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
           <Button
             size="sm"
             variant={subTab === "sent" ? "default" : "outline"}
-            onClick={() => setSubTab("sent")}
+            onClick={() => handleSubTabChange("sent")}
             className="text-xs h-8 rounded-lg"
           >
             <Send className="w-3.5 h-3.5 mr-1.5" />
@@ -337,6 +433,18 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
               ? rec.media_release_date.substring(0, 4)
               : null;
             const isProcessing = processingId === rec.id;
+            const scoreKey = buildMatchScoreKey(rec.media_type, rec.tmdb_id);
+            const hasResolvedScore = Object.prototype.hasOwnProperty.call(
+              scoresByKey,
+              scoreKey
+            );
+            const scoreData = !isSent ? scoresByKey[scoreKey] : null;
+            const roundedScore =
+              scoreData && scoreData.match_score > 0
+                ? Math.max(0, Math.min(100, Math.round(scoreData.match_score)))
+                : null;
+            const hasBreakdown = Boolean(scoreData?.breakdown);
+            const primaryTag = scoreData?.match_tags?.[0] ?? null;
 
             return (
               <div
@@ -406,6 +514,80 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
                             </span>
                           )}
                       </div>
+
+                      {/* Nível de Compatibilidade para Indicações Recebidas */}
+                      {!isSent && (
+                        <>
+                          {!hasResolvedScore && isLoadingScores ? (
+                            <div
+                              className="mt-2.5 h-[42px] w-full rounded-xl bg-zinc-800/40 border border-zinc-800/80 animate-pulse"
+                              aria-hidden="true"
+                            />
+                          ) : roundedScore !== null && scoreData ? (
+                            <div className="mt-2.5">
+                              {hasBreakdown && scoreData.breakdown ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveBreakdown({
+                                      tmdbId: rec.tmdb_id,
+                                      mediaType: rec.media_type,
+                                      title: rec.media_title,
+                                      backdropPath: scoreData.backdrop_path ?? null,
+                                      breakdown: scoreData.breakdown!,
+                                    })
+                                  }
+                                  className="group/match w-full rounded-xl bg-primary/10 hover:bg-primary/15 border border-primary/25 hover:border-primary/45 px-2.5 py-1.5 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                  title="Ver Raio-X da Compatibilidade"
+                                  aria-label={`Ver análise detalhada de ${roundedScore}% de compatibilidade para ${rec.media_title}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-primary tabular-nums">
+                                      <Activity className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{roundedScore}% de Compatibilidade</span>
+                                    </span>
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-primary/80 group-hover/match:text-primary shrink-0">
+                                      <span className="hidden sm:inline">Raio-X</span>
+                                      <ChevronRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover/match:translate-x-0.5" />
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 h-1 w-full rounded-full bg-primary/15 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-primary transition-all duration-500 ease-out"
+                                      style={{ width: `${roundedScore}%` }}
+                                    />
+                                  </div>
+                                  {primaryTag && (
+                                    <p className="mt-1.5 text-[11px] text-zinc-300 font-medium truncate">
+                                      {primaryTag}
+                                    </p>
+                                  )}
+                                </button>
+                              ) : (
+                                <div className="w-full rounded-xl bg-primary/10 border border-primary/20 px-2.5 py-1.5 text-left">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-primary tabular-nums">
+                                      <Activity className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{roundedScore}% de Compatibilidade</span>
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 h-1 w-full rounded-full bg-primary/15 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-primary transition-all duration-500 ease-out"
+                                      style={{ width: `${roundedScore}%` }}
+                                    />
+                                  </div>
+                                  {primaryTag && (
+                                    <p className="mt-1.5 text-[11px] text-zinc-300 font-medium truncate">
+                                      {primaryTag}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+                        </>
+                      )}
 
                       {/* Status no Histórico / Enviadas */}
                       {subTab === "history" && (
@@ -502,6 +684,20 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
             );
           })}
         </div>
+      )}
+
+      {activeBreakdown && (
+        <MatchBreakdownSheet
+          open={Boolean(activeBreakdown)}
+          onOpenChange={(open) => {
+            if (!open) setActiveBreakdown(null);
+          }}
+          tmdbId={activeBreakdown.tmdbId}
+          mediaType={activeBreakdown.mediaType}
+          breakdown={activeBreakdown.breakdown}
+          title={activeBreakdown.title}
+          backdropPath={activeBreakdown.backdropPath}
+        />
       )}
     </div>
   );

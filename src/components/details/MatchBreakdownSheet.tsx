@@ -95,6 +95,7 @@ export interface MatchScoreData {
   match_score: number;
   match_tags: string[];
   is_preliminary?: boolean;
+  backdrop_path?: string | null;
   breakdown?: MatchScoreBreakdown | null;
 }
 
