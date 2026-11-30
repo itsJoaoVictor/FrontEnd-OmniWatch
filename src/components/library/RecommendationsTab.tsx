@@ -36,6 +36,10 @@ import {
   buildMatchScoreKey,
   getBatchMatchScores,
   getCachedMatchScore,
+  getItemMatchScore,
+  getRoundedMatchPercent,
+  hasCachedBreakdownHint,
+  isMatchScoreFreshInSession,
 } from "@/services/recommendationService";
 import { FriendRecommendationItem } from "@/types/friends";
 import { cn } from "@/lib/utils";
@@ -50,6 +54,15 @@ function isRecommendationInList(
   if (!savedItem) return false;
   if (ignoreTemp && savedItem.id?.startsWith("temp-")) return false;
   return !savedItem.media_type || savedItem.media_type === rec.media_type;
+}
+
+function buildRecommendationsSignature(items: FriendRecommendationItem[]): string {
+  return items
+    .map(
+      (r) =>
+        `${r.id}:${r.status}:${r.in_user_list ? 1 : 0}:${r.user_list_status ?? ""}:${r.updated_at}`
+    )
+    .join("|");
 }
 
 interface RecommendationsTabProps {
@@ -73,15 +86,59 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
   const [isClearingDismissed, setIsClearingDismissed] = useState(false);
   const [scoresByKey, setScoresByKey] = useState<Record<string, MatchScoreData | null>>({});
   const [isLoadingScores, setIsLoadingScores] = useState(false);
+  const [loadingBreakdownKey, setLoadingBreakdownKey] = useState<string | null>(null);
   const [activeBreakdown, setActiveBreakdown] = useState<ActiveMatchBreakdown | null>(null);
   const activeScoreRequestsRef = useRef(0);
 
-  const { items: myItems, addToList } = useMyListStore();
+  const { items: myItems, addToList, listRevision } = useMyListStore();
 
   const handleSubTabChange = (nextTab: "pending" | "history" | "sent") => {
     if (nextTab === subTab) return;
-    setIsLoading(true);
+    const cachedTabItems = friendsService.getCachedRecommendationsTab(nextTab);
+    if (cachedTabItems !== undefined) {
+      setRecommendations(cachedTabItems);
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+    }
     setSubTab(nextTab);
+  };
+
+  const handleOpenBreakdown = async (
+    rec: FriendRecommendationItem,
+    fallbackScore: MatchScoreData
+  ) => {
+    const key = buildMatchScoreKey(rec.media_type, rec.tmdb_id);
+    const latestInMemory = getCachedMatchScore(rec.media_type, rec.tmdb_id);
+    const readyBreakdown = latestInMemory?.breakdown ?? fallbackScore.breakdown;
+
+    if (readyBreakdown) {
+      setActiveBreakdown({
+        tmdbId: rec.tmdb_id,
+        mediaType: rec.media_type,
+        title: rec.media_title,
+        backdropPath:
+          latestInMemory?.backdrop_path ?? fallbackScore.backdrop_path ?? null,
+        breakdown: readyBreakdown,
+      });
+      return;
+    }
+
+    setLoadingBreakdownKey(key);
+    try {
+      const fetched = await getItemMatchScore(rec.media_type, rec.tmdb_id, true);
+      if (fetched?.breakdown) {
+        setActiveBreakdown({
+          tmdbId: rec.tmdb_id,
+          mediaType: rec.media_type,
+          title: rec.media_title,
+          backdropPath: fetched.backdrop_path ?? fallbackScore.backdrop_path ?? null,
+          breakdown: fetched.breakdown,
+        });
+      }
+    } finally {
+      setLoadingBreakdownKey(null);
+    }
   };
 
   useEffect(() => {
@@ -92,31 +149,51 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
         return;
       }
 
-      // Preenche imediatamente os scores que já estiverem no cache em memória da sessão
-      const cachedSnapshot: Record<string, MatchScoreData | null> = {};
-      let hasUnresolved = false;
+      // Hidrata instantaneamente do cache (memória/localStorage) sem mostrar skeleton nos conhecidos
+      const initialFromCache: Record<string, MatchScoreData | null> = {};
+      let hasCompletelyUncachedItem = false;
+      let needsBackgroundRevalidation = false;
+
       for (const item of items) {
         const key = buildMatchScoreKey(item.media_type, item.tmdb_id);
         const cached = getCachedMatchScore(item.media_type, item.tmdb_id);
         if (cached !== undefined) {
-          cachedSnapshot[key] = cached;
+          initialFromCache[key] = cached;
         } else {
-          hasUnresolved = true;
+          hasCompletelyUncachedItem = true;
+        }
+
+        if (!isMatchScoreFreshInSession(item.media_type, item.tmdb_id)) {
+          needsBackgroundRevalidation = true;
         }
       }
 
-      if (!cancelled && Object.keys(cachedSnapshot).length > 0) {
-        setScoresByKey((prev) => ({ ...prev, ...cachedSnapshot }));
+      if (!cancelled && Object.keys(initialFromCache).length > 0) {
+        setScoresByKey((prev) => {
+          const patch: Record<string, MatchScoreData | null> = {};
+          for (const [key, cachedVal] of Object.entries(initialFromCache)) {
+            const hasPrev = Object.prototype.hasOwnProperty.call(prev, key);
+            if (!hasPrev) {
+              patch[key] = cachedVal;
+            } else if (
+              getRoundedMatchPercent(prev[key]) !== getRoundedMatchPercent(cachedVal)
+            ) {
+              patch[key] = cachedVal;
+            }
+          }
+          return Object.keys(patch).length > 0 ? { ...prev, ...patch } : prev;
+        });
       }
 
-      if (!hasUnresolved) {
+      if (!needsBackgroundRevalidation) {
         return;
       }
 
       activeScoreRequestsRef.current += 1;
-      if (!cancelled) {
+      if (!cancelled && hasCompletelyUncachedItem) {
         setIsLoadingScores(true);
       }
+
       try {
         const batchScores = await getBatchMatchScores(
           items.map((item) => ({
@@ -125,7 +202,25 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
           }))
         );
         if (!cancelled) {
-          setScoresByKey((prev) => ({ ...prev, ...batchScores }));
+          // Atualiza o estado visual SOMENTE quando o item era inédito ou quando a % arredondada mudou
+          setScoresByKey((prev) => {
+            const changedPatch: Record<string, MatchScoreData | null> = {};
+            for (const [key, nextVal] of Object.entries(batchScores)) {
+              const hasPrev = Object.prototype.hasOwnProperty.call(prev, key);
+              if (!hasPrev) {
+                changedPatch[key] = nextVal;
+                continue;
+              }
+              const prevPct = getRoundedMatchPercent(prev[key]);
+              const nextPct = getRoundedMatchPercent(nextVal);
+              if (prevPct !== nextPct) {
+                changedPatch[key] = nextVal;
+              }
+            }
+            return Object.keys(changedPatch).length > 0
+              ? { ...prev, ...changedPatch }
+              : prev;
+          });
         }
       } finally {
         activeScoreRequestsRef.current = Math.max(0, activeScoreRequestsRef.current - 1);
@@ -136,11 +231,34 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
     }
 
     async function fetchRecommendationsForTab() {
+      await Promise.resolve();
+      if (cancelled) return;
+
+      const cachedTabItems = friendsService.getCachedRecommendationsTab(subTab);
+      if (cachedTabItems !== undefined) {
+        setRecommendations((prev) =>
+          buildRecommendationsSignature(prev) ===
+          buildRecommendationsSignature(cachedTabItems)
+            ? prev
+            : cachedTabItems
+        );
+        setIsLoading(false);
+        if (subTab !== "sent") {
+          void loadCompatibilityScores(cachedTabItems);
+        }
+      }
+
       try {
         if (subTab === "sent") {
           const data = await friendsService.getSentRecommendations("all");
+          friendsService.setCachedRecommendationsTab("sent", data);
           if (!cancelled) {
-            setRecommendations(data);
+            setRecommendations((prev) =>
+              buildRecommendationsSignature(prev) ===
+              buildRecommendationsSignature(data)
+                ? prev
+                : data
+            );
           }
           return;
         }
@@ -166,19 +284,33 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
           }
 
           visibleItems = stillPending;
+          friendsService.setCachedRecommendationsTab("pending", stillPending);
           if (!cancelled) {
-            setRecommendations(stillPending);
+            setRecommendations((prev) =>
+              buildRecommendationsSignature(prev) ===
+              buildRecommendationsSignature(stillPending)
+                ? prev
+                : stillPending
+            );
             onPendingCountChange?.(stillPending.length);
           }
-        } else if (!cancelled) {
-          setRecommendations(data);
+        } else {
+          friendsService.setCachedRecommendationsTab("history", data);
+          if (!cancelled) {
+            setRecommendations((prev) =>
+              buildRecommendationsSignature(prev) ===
+              buildRecommendationsSignature(data)
+                ? prev
+                : data
+            );
+          }
         }
 
         if (!cancelled) {
           void loadCompatibilityScores(visibleItems);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && cachedTabItems === undefined) {
           console.error("Erro ao carregar recomendações:", err);
           toast.add({
             title: "Erro",
@@ -198,7 +330,7 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
     return () => {
       cancelled = true;
     };
-  }, [subTab, onPendingCountChange]);
+  }, [subTab, listRevision, onPendingCountChange]);
 
   // Ação rápida: Adicionar à Minha Lista como "plan_to_watch" (ou confirmar aceite se já estiver na lista)
   const handleQuickAdd = async (rec: FriendRecommendationItem) => {
@@ -215,7 +347,7 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
       }
 
       // Atualiza o status da recomendação para 'accepted'
-      await friendsService.updateRecommendationStatus(rec.id, "accepted");
+      const updatedRec = await friendsService.updateRecommendationStatus(rec.id, "accepted");
       toast.add({
         title: alreadySaved ? "Indicação aceita" : "Adicionado à Lista",
         description: alreadySaved
@@ -224,8 +356,19 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
         type: "success",
       });
 
-      // Remove da lista pendente local
-      setRecommendations((prev) => prev.filter((r) => r.id !== rec.id));
+      // Remove da lista pendente local e sincroniza caches de Pendentes e Histórico
+      setRecommendations((prev) => {
+        const nextPending = prev.filter((r) => r.id !== rec.id);
+        friendsService.setCachedRecommendationsTab("pending", nextPending);
+        return nextPending;
+      });
+      const cachedHistory = friendsService.getCachedRecommendationsTab("history");
+      if (cachedHistory) {
+        friendsService.setCachedRecommendationsTab("history", [
+          { ...rec, status: "accepted", in_user_list: true, user_list_status: updatedRec.user_list_status ?? "plan_to_watch" },
+          ...cachedHistory.filter((r) => r.id !== rec.id),
+        ]);
+      }
       onPendingCountChange?.(Math.max(0, recommendations.length - 1));
     } catch (err) {
       console.error("Erro ao adicionar à lista:", err);
@@ -249,7 +392,18 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
         description: "Indicação dispensada com sucesso.",
         type: "info",
       });
-      setRecommendations((prev) => prev.filter((r) => r.id !== rec.id));
+      setRecommendations((prev) => {
+        const nextPending = prev.filter((r) => r.id !== rec.id);
+        friendsService.setCachedRecommendationsTab("pending", nextPending);
+        return nextPending;
+      });
+      const cachedHistory = friendsService.getCachedRecommendationsTab("history");
+      if (cachedHistory) {
+        friendsService.setCachedRecommendationsTab("history", [
+          { ...rec, status: "dismissed" },
+          ...cachedHistory.filter((r) => r.id !== rec.id),
+        ]);
+      }
       onPendingCountChange?.(Math.max(0, recommendations.length - 1));
     } catch (err) {
       console.error("Erro ao dispensar indicação:", err);
@@ -273,7 +427,11 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
         description: `Indicação de "${rec.media_title}" para ${rec.recipient.name} foi cancelada.`,
         type: "info",
       });
-      setRecommendations((prev) => prev.filter((r) => r.id !== rec.id));
+      setRecommendations((prev) => {
+        const nextSent = prev.filter((r) => r.id !== rec.id);
+        friendsService.setCachedRecommendationsTab("sent", nextSent);
+        return nextSent;
+      });
     } catch (err) {
       console.error("Erro ao cancelar indicação:", err);
       toast.add({
@@ -302,8 +460,8 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
       }
 
       const updated = await friendsService.updateRecommendationStatus(rec.id, "accepted");
-      setRecommendations((prev) =>
-        prev.map((item) =>
+      setRecommendations((prev) => {
+        const nextHistory = prev.map((item) =>
           item.id === rec.id
             ? {
                 ...item,
@@ -312,8 +470,10 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
                 user_list_status: updated.user_list_status ?? "plan_to_watch",
               }
             : item
-        )
-      );
+        );
+        friendsService.setCachedRecommendationsTab("history", nextHistory);
+        return nextHistory;
+      });
 
       toast.add({
         title: "Adicionado à Lista",
@@ -339,7 +499,11 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
     setProcessingAction("remove");
     try {
       await friendsService.removeReceivedRecommendation(rec.id);
-      setRecommendations((prev) => prev.filter((r) => r.id !== rec.id));
+      setRecommendations((prev) => {
+        const nextHistory = prev.filter((r) => r.id !== rec.id);
+        friendsService.setCachedRecommendationsTab("history", nextHistory);
+        return nextHistory;
+      });
       toast.add({
         title: "Removido do histórico",
         description: `"${rec.media_title}" foi removido do seu histórico de indicações.`,
@@ -363,7 +527,11 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
     setIsClearingDismissed(true);
     try {
       const res = await friendsService.clearDismissedReceivedRecommendations();
-      setRecommendations((prev) => prev.filter((r) => r.status !== "dismissed"));
+      setRecommendations((prev) => {
+        const nextHistory = prev.filter((r) => r.status !== "dismissed");
+        friendsService.setCachedRecommendationsTab("history", nextHistory);
+        return nextHistory;
+      });
       toast.add({
         title: "Histórico limpo",
         description:
@@ -558,16 +726,24 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
               : null;
             const isProcessing = processingId === rec.id;
             const scoreKey = buildMatchScoreKey(rec.media_type, rec.tmdb_id);
-            const hasResolvedScore = Object.prototype.hasOwnProperty.call(
+            const hasStateScore = Object.prototype.hasOwnProperty.call(
               scoresByKey,
               scoreKey
             );
-            const scoreData = !isSent ? scoresByKey[scoreKey] : null;
-            const roundedScore =
-              scoreData && scoreData.match_score > 0
-                ? Math.max(0, Math.min(100, Math.round(scoreData.match_score)))
-                : null;
-            const hasBreakdown = Boolean(scoreData?.breakdown);
+            const cachedFallbackScore = !isSent
+              ? getCachedMatchScore(rec.media_type, rec.tmdb_id)
+              : null;
+            const hasResolvedScore = hasStateScore || cachedFallbackScore !== undefined;
+            const scoreData = !isSent
+              ? hasStateScore
+                ? scoresByKey[scoreKey]
+                : (cachedFallbackScore ?? null)
+              : null;
+            const roundedScore = getRoundedMatchPercent(scoreData);
+            const hasBreakdown =
+              Boolean(scoreData?.breakdown) ||
+              (!isSent && hasCachedBreakdownHint(rec.media_type, rec.tmdb_id));
+            const isOpeningBreakdown = loadingBreakdownKey === scoreKey;
             const primaryTag = scoreData?.match_tags?.[0] ?? null;
 
             return (
@@ -649,19 +825,12 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
                             />
                           ) : roundedScore !== null && scoreData ? (
                             <div className="mt-2.5">
-                              {hasBreakdown && scoreData.breakdown ? (
+                              {hasBreakdown ? (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setActiveBreakdown({
-                                      tmdbId: rec.tmdb_id,
-                                      mediaType: rec.media_type,
-                                      title: rec.media_title,
-                                      backdropPath: scoreData.backdrop_path ?? null,
-                                      breakdown: scoreData.breakdown!,
-                                    })
-                                  }
-                                  className="group/match w-full rounded-xl bg-primary/10 hover:bg-primary/15 border border-primary/25 hover:border-primary/45 px-2.5 py-1.5 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                  disabled={isOpeningBreakdown}
+                                  onClick={() => void handleOpenBreakdown(rec, scoreData)}
+                                  className="group/match w-full rounded-xl bg-primary/10 hover:bg-primary/15 border border-primary/25 hover:border-primary/45 px-2.5 py-1.5 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-75"
                                   title="Ver Raio-X da Compatibilidade"
                                   aria-label={`Ver análise detalhada de ${roundedScore}% de compatibilidade para ${rec.media_title}`}
                                 >
@@ -672,7 +841,11 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
                                     </span>
                                     <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-primary/80 group-hover/match:text-primary shrink-0">
                                       <span className="hidden sm:inline">Raio-X</span>
-                                      <ChevronRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover/match:translate-x-0.5" />
+                                      {isOpeningBreakdown ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <ChevronRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover/match:translate-x-0.5" />
+                                      )}
                                     </span>
                                   </div>
                                   <div className="mt-1.5 h-1 w-full rounded-full bg-primary/15 overflow-hidden">

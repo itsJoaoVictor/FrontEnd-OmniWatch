@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import {
   getCachedMatchScore,
   getItemMatchScore,
+  getRoundedMatchPercent,
 } from "@/services/recommendationService";
 import {
   MatchBreakdownSheet,
@@ -42,7 +43,18 @@ export function MatchScoreBadge({
     async function fetchScore() {
       const nextData = await getItemMatchScore(mediaType, tmdbId);
       if (!cancelled) {
-        setState({ key: itemKey, data: nextData });
+        setState((prev) => {
+          if (prev?.key === itemKey) {
+            const prevPct = getRoundedMatchPercent(prev.data);
+            const nextPct = getRoundedMatchPercent(nextData);
+            const hadBreakdown = Boolean(prev.data?.breakdown);
+            const hasBreakdownNow = Boolean(nextData?.breakdown);
+            if (prevPct === nextPct && hadBreakdown === hasBreakdownNow) {
+              return prev;
+            }
+          }
+          return { key: itemKey, data: nextData };
+        });
       }
     }
 

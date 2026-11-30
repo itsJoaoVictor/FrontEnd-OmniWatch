@@ -1,4 +1,5 @@
 import { api } from '@/lib/axios';
+import { useUserStore } from '@/store/useUserStore';
 import {
   FriendUser,
   FriendRequestsResponse,
@@ -8,6 +9,21 @@ import {
   SendRecommendationPayload,
   FriendRecommendationItem,
 } from '@/types/friends';
+
+export type FriendRecommendationsTabKey = 'pending' | 'history' | 'sent';
+
+const RECS_TAB_STORAGE_PREFIX = 'omniwatch:friend-recs-tab:v1:';
+let hydratedRecsUserScope = '';
+const recsTabMemoryCache = new Map<FriendRecommendationsTabKey, FriendRecommendationItem[]>();
+
+function ensureRecsTabScope(): string {
+  const scope = useUserStore.getState().user?.id || 'default';
+  if (hydratedRecsUserScope !== scope) {
+    recsTabMemoryCache.clear();
+    hydratedRecsUserScope = scope;
+  }
+  return scope;
+}
 
 export const friendsService = {
   async getFriends(): Promise<FriendUser[]> {
@@ -155,5 +171,46 @@ export const friendsService = {
       '/api/friends/recommendations/received/dismissed'
     );
     return res.data;
+  },
+
+  getCachedRecommendationsTab(
+    tab: FriendRecommendationsTabKey
+  ): FriendRecommendationItem[] | undefined {
+    const scope = ensureRecsTabScope();
+    if (recsTabMemoryCache.has(tab)) {
+      return recsTabMemoryCache.get(tab);
+    }
+    if (typeof window === 'undefined') return undefined;
+
+    try {
+      const raw = window.localStorage.getItem(`${RECS_TAB_STORAGE_PREFIX}${scope}:${tab}`);
+      if (!raw) return undefined;
+      const parsed = JSON.parse(raw) as FriendRecommendationItem[];
+      if (Array.isArray(parsed)) {
+        recsTabMemoryCache.set(tab, parsed);
+        return parsed;
+      }
+    } catch {
+      // Ignora falhas de leitura do localStorage
+    }
+    return undefined;
+  },
+
+  setCachedRecommendationsTab(
+    tab: FriendRecommendationsTabKey,
+    items: FriendRecommendationItem[]
+  ): void {
+    const scope = ensureRecsTabScope();
+    recsTabMemoryCache.set(tab, items);
+    if (typeof window === 'undefined') return;
+
+    try {
+      window.localStorage.setItem(
+        `${RECS_TAB_STORAGE_PREFIX}${scope}:${tab}`,
+        JSON.stringify(items.slice(0, 50))
+      );
+    } catch {
+      // Ignora caso quota do localStorage esteja cheia
+    }
   },
 };
