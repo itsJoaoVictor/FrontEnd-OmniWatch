@@ -137,4 +137,23 @@ export const friendsService = {
     );
     return res.data;
   },
+
+  async removeReceivedRecommendation(
+    recommendationId: string
+  ): Promise<{ message: string; id: string }> {
+    const res = await api.delete<{ message: string; id: string }>(
+      `/api/friends/recommendations/received/${recommendationId}`
+    );
+    return res.data;
+  },
+
+  async clearDismissedReceivedRecommendations(): Promise<{
+    message: string;
+    archived_count: number;
+  }> {
+    const res = await api.delete<{ message: string; archived_count: number }>(
+      '/api/friends/recommendations/received/dismissed'
+    );
+    return res.data;
+  },
 };

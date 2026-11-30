@@ -69,6 +69,8 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
   const [recommendations, setRecommendations] = useState<FriendRecommendationItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [processingAction, setProcessingAction] = useState<"restore" | "remove" | null>(null);
+  const [isClearingDismissed, setIsClearingDismissed] = useState(false);
   const [scoresByKey, setScoresByKey] = useState<Record<string, MatchScoreData | null>>({});
   const [isLoadingScores, setIsLoadingScores] = useState(false);
   const [activeBreakdown, setActiveBreakdown] = useState<ActiveMatchBreakdown | null>(null);
@@ -284,6 +286,109 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
     }
   };
 
+  // Voltar atrás no histórico: aceitar uma indicação dispensada e adicioná-la à lista
+  const handleRestoreDismissed = async (rec: FriendRecommendationItem) => {
+    setProcessingId(rec.id);
+    setProcessingAction("restore");
+    const alreadySaved = isRecommendationInList(rec, myItems);
+    try {
+      if (!alreadySaved) {
+        await addToList(rec.tmdb_id, rec.media_type, {
+          title: rec.media_title,
+          poster_path: rec.media_poster_path,
+          release_date: rec.media_release_date,
+          status: "plan_to_watch",
+        });
+      }
+
+      const updated = await friendsService.updateRecommendationStatus(rec.id, "accepted");
+      setRecommendations((prev) =>
+        prev.map((item) =>
+          item.id === rec.id
+            ? {
+                ...item,
+                status: updated.status,
+                in_user_list: true,
+                user_list_status: updated.user_list_status ?? "plan_to_watch",
+              }
+            : item
+        )
+      );
+
+      toast.add({
+        title: "Adicionado à Lista",
+        description: `"${rec.media_title}" foi adicionado à sua lista!`,
+        type: "success",
+      });
+    } catch (err) {
+      console.error("Erro ao recuperar indicação dispensada:", err);
+      toast.add({
+        title: "Erro",
+        description: "Não foi possível adicionar a indicação à sua lista.",
+        type: "error",
+      });
+    } finally {
+      setProcessingId(null);
+      setProcessingAction(null);
+    }
+  };
+
+  // Remover item individual do histórico de indicações recebidas
+  const handleRemoveHistoryItem = async (rec: FriendRecommendationItem) => {
+    setProcessingId(rec.id);
+    setProcessingAction("remove");
+    try {
+      await friendsService.removeReceivedRecommendation(rec.id);
+      setRecommendations((prev) => prev.filter((r) => r.id !== rec.id));
+      toast.add({
+        title: "Removido do histórico",
+        description: `"${rec.media_title}" foi removido do seu histórico de indicações.`,
+        type: "info",
+      });
+    } catch (err) {
+      console.error("Erro ao remover item do histórico:", err);
+      toast.add({
+        title: "Erro",
+        description: "Não foi possível remover o item do histórico.",
+        type: "error",
+      });
+    } finally {
+      setProcessingId(null);
+      setProcessingAction(null);
+    }
+  };
+
+  // Limpar em lote todas as indicações dispensadas do histórico
+  const handleClearDismissedHistory = async () => {
+    setIsClearingDismissed(true);
+    try {
+      const res = await friendsService.clearDismissedReceivedRecommendations();
+      setRecommendations((prev) => prev.filter((r) => r.status !== "dismissed"));
+      toast.add({
+        title: "Histórico limpo",
+        description:
+          res.archived_count === 1
+            ? "1 indicação dispensada foi removida do histórico."
+            : `${res.archived_count} indicações dispensadas foram removidas do histórico.`,
+        type: "info",
+      });
+    } catch (err) {
+      console.error("Erro ao limpar dispensados do histórico:", err);
+      toast.add({
+        title: "Erro",
+        description: "Não foi possível limpar as indicações dispensadas.",
+        type: "error",
+      });
+    } finally {
+      setIsClearingDismissed(false);
+    }
+  };
+
+  const dismissedHistoryCount =
+    subTab === "history"
+      ? recommendations.filter((r) => r.status === "dismissed").length
+      : 0;
+
   const renderSentStatusBadge = (rec: FriendRecommendationItem) => {
     if (rec.user_list_status === "completed" || rec.user_list_status === "watched") {
       return (
@@ -375,13 +480,32 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
           </Button>
         </div>
 
-        <p className="text-xs text-zinc-500 hidden sm:block">
-          {subTab === "pending"
-            ? "Títulos que seus amigos indicaram especialmente para você."
-            : subTab === "history"
-              ? "Indicações recebidas que você já aceitou ou dispensou."
-              : "Histórico de títulos que você indicou para seus amigos."}
-        </p>
+        <div className="flex items-center gap-3">
+          <p className="text-xs text-zinc-500 hidden sm:block">
+            {subTab === "pending"
+              ? "Títulos que seus amigos indicaram especialmente para você."
+              : subTab === "history"
+                ? "Indicações recebidas que você já aceitou ou dispensou."
+                : "Histórico de títulos que você indicou para seus amigos."}
+          </p>
+
+          {subTab === "history" && dismissedHistoryCount > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleClearDismissedHistory}
+              disabled={isClearingDismissed}
+              className="text-xs h-8 rounded-lg text-zinc-300 hover:text-red-400 hover:border-red-500/30"
+            >
+              {isClearingDismissed ? (
+                <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+              )}
+              Limpar dispensados ({dismissedHistoryCount})
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Conteúdo */}
@@ -592,7 +716,7 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
                       {/* Status no Histórico / Enviadas */}
                       {subTab === "history" && (
                         <div className="mt-2">
-                          {rec.status === "accepted" ? (
+                          {rec.status === "accepted" || isSaved ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                               <CheckCircle2 className="w-3 h-3" /> Adicionado à lista
                             </span>
@@ -658,6 +782,51 @@ export function RecommendationsTab({ onPendingCountChange }: RecommendationsTabP
                         </>
                       )}
                     </Button>
+                  </div>
+                )}
+
+                {/* Ações para Histórico: Voltar atrás em dispensados + Remover do histórico */}
+                {subTab === "history" && (
+                  <div
+                    className={cn(
+                      "mt-4 pt-3 border-t border-zinc-800/60 flex items-center gap-2",
+                      rec.status === "dismissed" && !isSaved
+                        ? "justify-between"
+                        : "justify-end"
+                    )}
+                  >
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleRemoveHistoryItem(rec)}
+                      disabled={isProcessing || isClearingDismissed}
+                      className="text-xs text-zinc-400 hover:text-red-400 hover:bg-red-500/10 h-8 px-2.5"
+                    >
+                      {isProcessing && processingAction === "remove" ? (
+                        <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                      )}
+                      Remover
+                    </Button>
+
+                    {rec.status === "dismissed" && !isSaved && (
+                      <Button
+                        size="sm"
+                        onClick={() => handleRestoreDismissed(rec)}
+                        disabled={isProcessing || isClearingDismissed}
+                        className="text-xs font-medium h-8 px-3 rounded-lg flex items-center gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90"
+                      >
+                        {isProcessing && processingAction === "restore" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <>
+                            <Plus className="w-3.5 h-3.5" />
+                            Adicionar à Lista
+                          </>
+                        )}
+                      </Button>
+                    )}
                   </div>
                 )}
 
