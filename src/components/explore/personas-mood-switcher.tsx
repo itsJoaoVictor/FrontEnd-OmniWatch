@@ -16,7 +16,7 @@ import { PosterImage } from "@/components/shared/PosterImage";
 import { AddToListButton } from "@/components/shared/AddToListButton";
 import { api } from "@/lib/axios";
 import { toast } from "@/components/ui/toast";
-import { useExploreStore } from "@/store/useExploreStore";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import {
   MobilePosterRail,
@@ -61,6 +61,7 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
   );
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<Set<number>>(new Set());
+  const removingKeys = useExploreStore((s) => s.removingKeys);
   const subRailRef = useDragScroll<HTMLDivElement>("x");
   const mobileTabsRef = useDragScroll<HTMLDivElement>("x");
 
@@ -125,7 +126,7 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
       }
 
       setTimeout(() => {
-        useExploreStore.getState().dismissItem(numericId);
+        useExploreStore.getState().dismissItem(numericId, mediaType);
       }, 300);
     },
     []
@@ -146,7 +147,9 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
   const leadRoute = leadMediaType === "movie" ? `/movie/${leadItem?.id}` : `/tv/${leadItem?.id}`;
   const leadYear = leadItem ? extractYear(leadItem) : "";
   const leadGenres = leadItem ? extractGenres(leadItem) : [];
-  const isLeadDismissing = leadItem ? dismissedIds.has(leadItem.id) : false;
+  const isLeadDismissing = leadItem
+    ? dismissedIds.has(leadItem.id) || isExploreItemRemoving(removingKeys, leadItem.id, leadMediaType)
+    : false;
 
   return (
     <>
@@ -447,6 +450,7 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                   title={leadTitle}
                   poster_path={leadItem.poster_path}
                   backdrop_path={leadItem.backdrop_path}
+                  release_date={leadItem.release_date || leadItem.first_air_date}
                   showLabel
                   addLabel="+ Quero Assistir"
                   className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg"
@@ -521,7 +525,8 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                 const itemRoute = itemMediaType === "movie" ? `/movie/${item.id}` : `/tv/${item.id}`;
                 const itemYear = extractYear(item);
                 const primaryTag = item.match_tags?.[0];
-                const isItemDismissing = dismissedIds.has(item.id);
+                const isItemDismissing =
+                  dismissedIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, itemMediaType);
 
                 return (
                   <article
@@ -584,6 +589,7 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                           title={itemTitle}
                           poster_path={item.poster_path}
                           backdrop_path={item.backdrop_path}
+                          release_date={item.release_date || item.first_air_date}
                         />
                         <button
                           type="button"

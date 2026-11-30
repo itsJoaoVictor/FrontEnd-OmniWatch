@@ -16,7 +16,7 @@ import { PosterImage } from "@/components/shared/PosterImage";
 import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
-import { useExploreStore } from "@/store/useExploreStore";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import { MovieDetailsResponse } from "@/types/details";
 import {
@@ -180,6 +180,7 @@ function CompatibilityRing({ score }: { score: number }) {
 
 export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendationsProps) {
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [batchResetKey, setBatchResetKey] = useState(0);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [hiddenIds, setHiddenIds] = useState<Set<number>>(new Set());
   const [dismissedIds, setDismissedIds] = useState<Set<number>>(new Set());
@@ -187,6 +188,7 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
 
   const isRefreshingMovies = useExploreStore((s) => s.isRefreshingMovies);
   const refreshExploreBatch = useExploreStore((s) => s.refreshExploreBatch);
+  const removingKeys = useExploreStore((s) => s.removingKeys);
 
   // Conjunto O(1) de IDs já visualizados neste ciclo para alimentar a renovação sem repetição
   const seenInCycleRef = useRef<Set<number>>(new Set());
@@ -251,6 +253,7 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
     const result = await refreshExploreBatch("movie", excludeIds);
     seenInCycleRef.current.clear();
     setActiveSlideIdx(0);
+    setBatchResetKey((k) => k + 1);
     setIsTransitioning(false);
 
     if (result.count > 0) {
@@ -296,7 +299,7 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
     }
 
     setTimeout(() => {
-      useExploreStore.getState().dismissItem(item.id);
+      useExploreStore.getState().dismissItem(item.id, "movie");
       setDismissedIds((prev) => new Set(prev).add(item.id));
       setHiddenIds((prev) => {
         const next = new Set(prev);
@@ -411,7 +414,8 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
             <article
               className={cn(
                 "col-span-7 relative min-h-[430px] rounded-2xl overflow-hidden border border-primary/35 hover:border-primary/70 bg-zinc-950 flex flex-col justify-end p-7 isolate group shadow-xl transition-all duration-300",
-                hiddenIds.has(hero.id) && "opacity-0 scale-95 pointer-events-none"
+                (hiddenIds.has(hero.id) || isExploreItemRemoving(removingKeys, hero.id, "movie")) &&
+                  "opacity-0 scale-95 pointer-events-none"
               )}
             >
               {/* Widescreen Backdrop */}
@@ -578,7 +582,8 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                       key={item.id}
                       className={cn(
                         "flex-1 relative rounded-2xl overflow-hidden bg-card border border-border hover:border-primary/60 p-3.5 flex gap-3.5 isolate group transition-all duration-300 hover:-translate-y-0.5 shadow-md",
-                        hiddenIds.has(item.id) && "opacity-0 scale-95 pointer-events-none"
+                        (hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, "movie")) &&
+                          "opacity-0 scale-95 pointer-events-none"
                       )}
                     >
                       {/* Fundo Ambiente Sutil com Backdrop */}
@@ -715,7 +720,8 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                     key={item.id}
                     className={cn(
                       "shrink-0 snap-start w-[calc((100%-3.5rem)/5)] rounded-2xl bg-card border border-border hover:border-primary/60 overflow-hidden flex flex-col group transition-all duration-300 hover:-translate-y-1 shadow-sm hover:shadow-lg",
-                      hiddenIds.has(item.id) && "opacity-0 scale-90 pointer-events-none"
+                      (hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, "movie")) &&
+                        "opacity-0 scale-90 pointer-events-none"
                     )}
                   >
                     <Link
@@ -805,7 +811,7 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
         <MobileRecoCarousel
           items={mobileItems}
           rankOffset={0}
-          resetKey={moviesList[0]?.id ?? 0}
+          resetKey={batchResetKey}
           topLabel={(i) => (i === 0 ? "ESCOLHA PRINCIPAL" : "")}
           onActiveChange={setActiveSlideIdx}
           onDismiss={(mi) => {

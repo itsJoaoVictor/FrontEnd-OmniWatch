@@ -23,7 +23,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
-import { useExploreStore } from "@/store/useExploreStore";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 
 interface RecommendationsCarouselProps {
   items: RecommendationItem[];
@@ -44,6 +44,7 @@ function formatReleaseDate(dateStr?: string) {
 export function RecommendationsCarousel({ items, showReleaseDate = false }: RecommendationsCarouselProps) {
   const [itemsList, setItemsList] = useState<RecommendationItem[]>(items);
   const [hiddenIds, setHiddenIds] = useState<Set<number>>(new Set());
+  const removingKeys = useExploreStore((s) => s.removingKeys);
 
   useEffect(() => {
     setItemsList(items);
@@ -81,7 +82,8 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
 
     // 2. Remove do carrossel após a transição e sincroniza o store global
     setTimeout(() => {
-      useExploreStore.getState().dismissItem(item.id);
+      const mType = item.media_type === "tv" ? "tv" : "movie";
+      useExploreStore.getState().dismissItem(item.id, mType);
       setItemsList((prev) => prev.filter((i) => i.id !== item.id));
       setHiddenIds((prev) => {
         const next = new Set(prev);
@@ -106,7 +108,9 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
       <CarouselContent className="-ml-2 md:-ml-4">
         {itemsList.map((item) => {
           const displayTitle = item.title || item.name || "Unknown";
-          const isHiding = hiddenIds.has(item.id);
+          const mType = item.media_type === "tv" ? "tv" : "movie";
+          const isHiding =
+            hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, mType);
 
           return (
             <CarouselItem
@@ -244,6 +248,7 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
                         title={displayTitle}
                         poster_path={item.poster_path}
                         backdrop_path={item.backdrop_path}
+                        release_date={item.release_date || item.first_air_date}
                         className="w-7 h-7 md:w-8 md:h-8 [&>svg]:w-3 [&>svg]:h-3 md:[&>svg]:w-4 md:[&>svg]:h-4"
                       />
 

@@ -10,7 +10,7 @@ import { TrendingSkeleton } from "./trending-skeleton";
 import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
-import { useExploreStore } from "@/store/useExploreStore";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import {
   MobilePosterRail,
@@ -35,6 +35,7 @@ export function RecentVibeSection() {
   const items = useExploreStore((state) => state.recentVibeItems);
   const isLoading = useExploreStore((state) => state.isLoadingRecentVibe);
   const fetchFeed = useExploreStore((state) => state.fetchFeed);
+  const removingKeys = useExploreStore((state) => state.removingKeys);
 
   const [hiddenIds, setHiddenIds] = useState<Set<number>>(new Set());
   const shelfRef = useDragScroll<HTMLDivElement>("x");
@@ -85,7 +86,7 @@ export function RecentVibeSection() {
     }
 
     setTimeout(() => {
-      useExploreStore.getState().dismissItem(item.id);
+      useExploreStore.getState().dismissItem(item.id, mediaType);
       setHiddenIds((prev) => {
         const next = new Set(prev);
         next.delete(item.id);
@@ -185,7 +186,8 @@ export function RecentVibeSection() {
                   key={`${mediaType}-${item.id}`}
                   className={cn(
                     "shrink-0 snap-start w-[calc((100%-3.5rem)/5)] rounded-2xl bg-card border border-border hover:border-primary/60 overflow-hidden flex flex-col group transition-all duration-300 hover:-translate-y-1 shadow-sm hover:shadow-lg",
-                    hiddenIds.has(item.id) && "opacity-0 scale-90 pointer-events-none"
+                    (hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, mediaType)) &&
+                      "opacity-0 scale-90 pointer-events-none"
                   )}
                 >
                   <Link

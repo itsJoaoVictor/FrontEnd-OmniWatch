@@ -526,6 +526,14 @@ export const useMyListStore = create<MyListStore>()(
     }
 
     const tempId = `temp-${Date.now()}`;
+    const exploreBefore = useExploreStore.getState();
+    const wasInRecommendations = exploreBefore.hasRecommendationItem(numericTmdbId, media_type);
+
+    // Se a obra estava nas recomendações do Explorar, inicia transição suave de saída e ejeção imediata
+    if (wasInRecommendations) {
+      exploreBefore.animateAndEjectItem(numericTmdbId, media_type);
+    }
+
     // Optimistic update
     set((state) => ({
       items: {
@@ -575,24 +583,48 @@ export const useMyListStore = create<MyListStore>()(
         }
       }));
 
-      // Invalida o throttle local do Explorar para que a próxima visita receba as recomendações já repostas
-      useExploreStore.getState().invalidateFeedCache();
+      // Invalida o throttle local e repõe silenciosamente caso alguma seção do Explorar se aproxime do mínimo
+      const exploreAfter = useExploreStore.getState();
+      exploreAfter.invalidateFeedCache();
+      if (wasInRecommendations) {
+        exploreAfter.replenishIfNeeded();
+      }
 
       if (data.status === 'upcoming') {
+        if (extra?.status !== 'upcoming') {
+          toast.add({
+            title: "Adicionado a 'Aguardando Estreia'",
+            description: "Avisaremos você assim que o título for lançado!",
+            type: "success"
+          });
+        }
+      } else if (
+        wasInRecommendations &&
+        typeof window !== 'undefined' &&
+        window.location.pathname.startsWith('/explore')
+      ) {
+        const resolvedTitle = data.media?.title || extra?.title;
         toast.add({
-          title: "Adicionado a 'Aguardando Estreia'",
-          description: "Avisaremos você assim que o título for lançado!",
+          title: "Adicionado à sua biblioteca",
+          description: resolvedTitle
+            ? `"${resolvedTitle}" foi salvo na sua lista e substituído por outra recomendação.`
+            : "Obra salva na sua lista e substituída nas recomendações.",
           type: "success"
         });
       }
     } catch (error) {
       console.error('Failed to add to list', error);
-      // Revert optimistic update
+      // Revert optimistic update e restaura recomendações caso tenha sido ejetado
       set((state) => {
         const newItems = { ...state.items };
         delete newItems[numericTmdbId];
         return { items: newItems };
       });
+      if (wasInRecommendations) {
+        const exploreRevert = useExploreStore.getState();
+        exploreRevert.unmarkEjectedItem(numericTmdbId, media_type);
+        exploreRevert.fetchFeed(true, { preserveOrder: true });
+      }
     }
   },
 

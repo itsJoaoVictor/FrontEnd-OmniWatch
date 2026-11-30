@@ -9,7 +9,7 @@ import { AddToListButton } from "@/components/shared/AddToListButton";
 import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
-import { useExploreStore } from "@/store/useExploreStore";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import {
   MobileRecoCarousel,
@@ -184,6 +184,7 @@ export function SeriesShowrunnerRecommendations({
   items,
 }: SeriesShowrunnerRecommendationsProps) {
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [batchResetKey, setBatchResetKey] = useState(0);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [hiddenIds, setHiddenIds] = useState<Set<number>>(new Set());
   const [dismissedIds, setDismissedIds] = useState<Set<number>>(new Set());
@@ -193,6 +194,7 @@ export function SeriesShowrunnerRecommendations({
 
   const isRefreshingSeries = useExploreStore((state) => state.isRefreshingSeries);
   const refreshExploreBatch = useExploreStore((state) => state.refreshExploreBatch);
+  const removingKeys = useExploreStore((state) => state.removingKeys);
 
   const seriesList = useMemo(
     () => items.filter((i) => !dismissedIds.has(i.id)),
@@ -241,6 +243,7 @@ export function SeriesShowrunnerRecommendations({
     const result = await refreshExploreBatch("tv", excludeIds);
     seenInCycleRef.current.clear();
     setActiveSlideIdx(0);
+    setBatchResetKey((k) => k + 1);
     setIsTransitioning(false);
 
     if (result.count > 0) {
@@ -286,7 +289,7 @@ export function SeriesShowrunnerRecommendations({
     }
 
     setTimeout(() => {
-      useExploreStore.getState().dismissItem(item.id);
+      useExploreStore.getState().dismissItem(item.id, "tv");
       setDismissedIds((prev) => new Set(prev).add(item.id));
       setHiddenIds((prev) => {
         const next = new Set(prev);
@@ -408,7 +411,8 @@ export function SeriesShowrunnerRecommendations({
                     isCurrent
                       ? "bg-primary/12 border-primary shadow-md"
                       : "bg-card border-border hover:border-primary/45 hover:bg-accent/40",
-                    hiddenIds.has(item.id) && "opacity-0 scale-95 pointer-events-none"
+                    (hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, "tv")) &&
+                      "opacity-0 scale-95 pointer-events-none"
                   )}
                 >
                   <Link
@@ -485,7 +489,8 @@ export function SeriesShowrunnerRecommendations({
           <article
             className={cn(
               "lg:col-span-7 relative rounded-2xl overflow-hidden border border-primary/40 hover:border-primary/70 bg-zinc-950 p-7 flex flex-col justify-end isolate group shadow-xl transition-all duration-300",
-              hiddenIds.has(activeSeries.id) && "opacity-0 scale-95 pointer-events-none"
+              (hiddenIds.has(activeSeries.id) || isExploreItemRemoving(removingKeys, activeSeries.id, "tv")) &&
+                "opacity-0 scale-95 pointer-events-none"
             )}
           >
             {/* Widescreen Backdrop */}
@@ -622,7 +627,7 @@ export function SeriesShowrunnerRecommendations({
         <MobileRecoCarousel
           items={mobileItems}
           rankOffset={0}
-          resetKey={seriesList[0]?.id ?? 0}
+          resetKey={batchResetKey}
           onActiveChange={setActiveSlideIdx}
           onDismiss={(mi) => {
             const src = seriesList.find((m) => m.id === mi.id);

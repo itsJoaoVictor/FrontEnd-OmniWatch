@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { PosterImage } from "@/components/shared/PosterImage";
 import { AddToListButton } from "@/components/shared/AddToListButton";
 import { useDragScroll } from "@/hooks/useDragScroll";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 
 export interface MobileCardItem {
   id: number;
@@ -44,6 +45,16 @@ interface ActionSheetProps {
 
 export function MobileActionSheet({ item, onClose, onDismiss }: ActionSheetProps) {
   const [shown, setShown] = useState(false);
+  const removingKeys = useExploreStore((s) => s.removingKeys);
+  const isItemBeingEjected = item
+    ? isExploreItemRemoving(removingKeys, item.id, item.mediaType)
+    : false;
+
+  useEffect(() => {
+    if (isItemBeingEjected) {
+      onClose();
+    }
+  }, [isItemBeingEjected, onClose]);
 
   useEffect(() => {
     if (!item) return;
@@ -276,6 +287,7 @@ export function MobileRecoCarousel({
   const [active, setActive] = useState(0);
   const activeRef = useRef(0);
   const [sheetItem, setSheetItem] = useState<MobileCardItem | null>(null);
+  const removingKeys = useExploreStore((s) => s.removingKeys);
   const closeSheet = useCallback(() => setSheetItem(null), []);
 
   useEffect(() => {
@@ -327,7 +339,8 @@ export function MobileRecoCarousel({
       >
         {items.map((item, idx) => {
           const rank = rankOffset + idx + 1;
-          const hidden = hiddenIds?.has(item.id);
+          const hidden =
+            hiddenIds?.has(item.id) || isExploreItemRemoving(removingKeys, item.id, item.mediaType);
           return (
             <article
               key={`${item.mediaType}-${item.id}`}
@@ -475,6 +488,7 @@ interface MobilePosterRailProps {
 export function MobilePosterRail({ items, onDismiss, featureFirst, hiddenIds }: MobilePosterRailProps) {
   const railRef = useDragScroll<HTMLDivElement>("x");
   const [sheetItem, setSheetItem] = useState<MobileCardItem | null>(null);
+  const removingKeys = useExploreStore((s) => s.removingKeys);
   const closeSheet = useCallback(() => setSheetItem(null), []);
 
   if (items.length === 0) return null;
@@ -493,7 +507,8 @@ export function MobilePosterRail({ items, onDismiss, featureFirst, hiddenIds }: 
               className={cn(
                 "shrink-0 snap-start transition-all duration-300",
                 featured ? "w-[58%] max-w-[260px]" : "w-[38%] max-w-[170px]",
-                hiddenIds?.has(item.id) && "opacity-0 scale-95 pointer-events-none"
+                (hiddenIds?.has(item.id) || isExploreItemRemoving(removingKeys, item.id, item.mediaType)) &&
+                  "opacity-0 scale-95 pointer-events-none"
               )}
             >
               <div className="relative aspect-[2/3] rounded-2xl overflow-hidden bg-zinc-900 border border-border shadow-md">

@@ -17,7 +17,7 @@ import { RecommendationItem } from "@/types/recommendation";
 import { PosterImage } from "@/components/shared/PosterImage";
 import { parseReleaseDate } from "@/lib/dateUtils";
 import { useMyListStore } from "@/store/useMyListStore";
-import { useExploreStore } from "@/store/useExploreStore";
+import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import { api } from "@/lib/axios";
 import { toast } from "@/components/ui/toast";
@@ -165,6 +165,7 @@ const fakeEvent = { preventDefault() {}, stopPropagation() {} } as React.MouseEv
 function MobileAgenda({ all, movies, series, myListItems, onToggleRadar, onDismiss }: MobileAgendaProps) {
   const [filter, setFilter] = useState<"all" | "movie" | "tv">("all");
   const [sheetItem, setSheetItem] = useState<MobileCardItem | null>(null);
+  const removingKeys = useExploreStore((s) => s.removingKeys);
   const closeSheet = useCallback(() => setSheetItem(null), []);
 
   const list = filter === "movie" ? movies : filter === "tv" ? series : all;
@@ -227,8 +228,15 @@ function MobileAgenda({ all, movies, series, myListItems, onToggleRadar, onDismi
                 {g.items.map((it) => {
                   const card = toCard(it);
                   const saved = Boolean(myListItems[it.id]);
+                  const isRemoving = isExploreItemRemoving(removingKeys, it.id, card.mediaType);
                   return (
-                    <li key={`${it.media_type}-${it.id}`} className="flex items-stretch gap-3 p-3">
+                    <li
+                      key={`${it.media_type}-${it.id}`}
+                      className={cn(
+                        "flex items-stretch gap-3 p-3 transition-all duration-300",
+                        isRemoving && "opacity-0 scale-95 pointer-events-none"
+                      )}
+                    >
                       <Link
                         href={routeFor(card)}
                         prefetch={false}
@@ -337,6 +345,7 @@ export const UpcomingTimelineRadar = memo(function UpcomingTimelineRadar({
   const [dismissedIds, setDismissedIds] = useState<Set<number>>(new Set());
 
   const { items: myListItems, addToList, removeFromList } = useMyListStore();
+  const removingKeys = useExploreStore((s) => s.removingKeys);
 
   const now = useMemo(() => new Date(), []);
   const todayNoon = useMemo(
@@ -437,7 +446,8 @@ export const UpcomingTimelineRadar = memo(function UpcomingTimelineRadar({
       }
 
       setTimeout(() => {
-        useExploreStore.getState().dismissItem(numericId);
+        const mType = item.media_type === "tv" ? "tv" : "movie";
+        useExploreStore.getState().dismissItem(numericId, mType);
       }, 300);
     },
     []
@@ -496,7 +506,9 @@ export const UpcomingTimelineRadar = memo(function UpcomingTimelineRadar({
           {itemsList.map((item, idx) => {
             const isLast = idx === itemsList.length - 1;
             const isSaved = Boolean(myListItems[item.id]);
-            const isDismissing = dismissedIds.has(item.id);
+            const mType = item.media_type === "tv" ? "tv" : "movie";
+            const isDismissing =
+              dismissedIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, mType);
             const itemTitle = item.title || item.name || "Sem título";
             const route = item.media_type === "movie" ? `/movie/${item.id}` : `/tv/${item.id}`;
             const primaryTag = item.match_tags?.[0];

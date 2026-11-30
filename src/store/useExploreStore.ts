@@ -15,12 +15,23 @@ interface FeedResponse {
   last_generated_at?: string | null;
 }
 
+interface FetchFeedOptions {
+  preserveOrder?: boolean;
+}
+
+interface EjectItemOptions {
+  skipAutoReplenish?: boolean;
+}
+
 interface ExploreStoreState {
   // Dados cacheados
   exploreItems: RecommendationItem[];
   recentVibeItems: RecommendationItem[];
   upcomingData: UpcomingRecommendations;
   personasData: PersonaCarousel[];
+
+  // Chaves em transição visual de saída (ex.: "movie:123", "tv:456", "any:123")
+  removingKeys: Record<string, boolean>;
 
   // Estados de carregamento inicial (cold start)
   isLoadingExplore: boolean;
@@ -37,7 +48,7 @@ interface ExploreStoreState {
   lastFetchedPersonas: number | null;
 
   // Ação unificada em lote (Single-Flight: 1 única requisição HTTP e 1 única consulta no DB)
-  fetchFeed: (force?: boolean) => Promise<void>;
+  fetchFeed: (force?: boolean, options?: FetchFeedOptions) => Promise<void>;
 
   // Ações granulares (redirecionam para o feed em lote para evitar concorrência)
   fetchExplore: (force?: boolean) => Promise<void>;
@@ -50,8 +61,27 @@ interface ExploreStoreState {
     excludeIds: number[]
   ) => Promise<{ refreshed: boolean; count: number }>;
 
-  // Ejeção/dispensa otimista instantânea (com reposição silenciosa se cair abaixo do mínimo)
-  dismissItem: (itemId: number) => void;
+  // Verifica se a obra faz parte de qualquer recomendação ativa no Explorar
+  hasRecommendationItem: (itemId: number, mediaType?: "movie" | "tv") => boolean;
+
+  // Anima saída suave (300ms) e ejeta a obra das recomendações ao adicioná-la à biblioteca
+  animateAndEjectItem: (itemId: number, mediaType?: "movie" | "tv") => void;
+
+  // Ejeção imediata de uma obra recomendada (com reposição automática se aproximar/cair do mínimo)
+  ejectItem: (
+    itemId: number,
+    mediaType?: "movie" | "tv",
+    options?: EjectItemOptions
+  ) => void;
+
+  // Desfaz marcação temporária de ejeção caso a adição à lista falhe na rede
+  unmarkEjectedItem: (itemId: number, mediaType?: "movie" | "tv") => void;
+
+  // Verifica todas as seções e repõe silenciosamente preservando a ordem atual se necessário
+  replenishIfNeeded: () => Promise<void>;
+
+  // Ejeção/dispensa otimista instantânea (mantém compatibilidade com fluxos de dismiss)
+  dismissItem: (itemId: number, mediaType?: "movie" | "tv") => void;
 
   // Invalida o throttle local para forçar revalidação na próxima visita ao Explorar
   invalidateFeedCache: () => void;
@@ -61,9 +91,137 @@ interface ExploreStoreState {
 }
 
 const MIN_EXPLORE_PER_TYPE = 8;
+const MIN_RECENT_VIBE = 8;
+const MIN_PERSONA_ITEMS = 8;
+const MIN_UPCOMING_PER_TYPE = 6;
+const REPLENISH_BUFFER = 2;
+const EJECT_SHIELD_TTL_MS = 60_000;
+
+export function buildExploreMediaKey(
+  itemId: number,
+  mediaType?: "movie" | "tv" | string | null
+): string {
+  if (mediaType === "movie" || mediaType === "tv") {
+    return `${mediaType}:${itemId}`;
+  }
+  return `any:${itemId}`;
+}
+
+export function isExploreItemRemoving(
+  removingKeys: Record<string, boolean>,
+  itemId: number,
+  mediaType?: "movie" | "tv" | string | null
+): boolean {
+  if (!removingKeys) return false;
+  if (mediaType === "movie" || mediaType === "tv") {
+    if (removingKeys[`${mediaType}:${itemId}`]) return true;
+  }
+  return Boolean(
+    removingKeys[`any:${itemId}`] ||
+      (!mediaType && (removingKeys[`movie:${itemId}`] || removingKeys[`tv:${itemId}`]))
+  );
+}
+
+// Conjunto temporário de obras recém-ejetadas (adicionadas/dispensadas) para blindar contra race conditions de respostas em voo
+const recentlyEjectedMap = new Map<string, number>();
+const ejectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+// Memória de quais seções possuíam dados na sessão atual para acionar reposição certeira
+let sectionPresence = {
+  movies: false,
+  series: false,
+  vibe: false,
+  upcomingMovies: false,
+  upcomingSeries: false,
+  personaIds: new Set<string>(),
+};
+
+function markRecentlyEjected(itemId: number, mediaType?: "movie" | "tv") {
+  const now = Date.now();
+  if (mediaType === "movie" || mediaType === "tv") {
+    recentlyEjectedMap.set(`${mediaType}:${itemId}`, now);
+  } else {
+    recentlyEjectedMap.set(`movie:${itemId}`, now);
+    recentlyEjectedMap.set(`tv:${itemId}`, now);
+  }
+}
+
+function isRecentlyEjected(itemId: number, mediaType?: string | null): boolean {
+  const now = Date.now();
+  const checkKey = (key: string) => {
+    const ts = recentlyEjectedMap.get(key);
+    if (!ts) return false;
+    if (now - ts > EJECT_SHIELD_TTL_MS) {
+      recentlyEjectedMap.delete(key);
+      return false;
+    }
+    return true;
+  };
+  if (mediaType === "movie" || mediaType === "tv") {
+    return checkKey(`${mediaType}:${itemId}`);
+  }
+  return checkKey(`movie:${itemId}`) || checkKey(`tv:${itemId}`);
+}
+
+function matchesMediaTarget(
+  item: RecommendationItem,
+  targetId: number,
+  targetType?: "movie" | "tv",
+  fallbackType?: "movie" | "tv"
+): boolean {
+  if (Number(item.id) !== Number(targetId)) return false;
+  if (!targetType) return true;
+  const resolvedType = item.media_type || fallbackType;
+  if (!resolvedType) return true;
+  return resolvedType === targetType;
+}
+
+function mergePreservingOrder(
+  currentList: RecommendationItem[],
+  incomingList: RecommendationItem[],
+  fallbackType?: "movie" | "tv"
+): RecommendationItem[] {
+  if (!currentList || currentList.length === 0) return incomingList;
+  const incomingByKey = new Map<string, RecommendationItem>();
+  for (const item of incomingList) {
+    const mt = item.media_type || fallbackType || "movie";
+    incomingByKey.set(`${mt}:${item.id}`, item);
+  }
+
+  const result: RecommendationItem[] = [];
+  const usedKeys = new Set<string>();
+
+  // Mantém os itens atualmente visíveis na exata ordem em que o usuário está vendo
+  for (const existing of currentList) {
+    const mt = existing.media_type || fallbackType || "movie";
+    const key = `${mt}:${existing.id}`;
+    if (isRecentlyEjected(existing.id, mt)) continue;
+    const updated = incomingByKey.get(key);
+    if (updated) {
+      result.push(updated);
+      usedKeys.add(key);
+    } else {
+      result.push(existing);
+      usedKeys.add(key);
+    }
+  }
+
+  // Anexa novas recomendações ao final para recompor o estoque acima do mínimo sem salto visual
+  for (const incoming of incomingList) {
+    const mt = incoming.media_type || fallbackType || "movie";
+    const key = `${mt}:${incoming.id}`;
+    if (!usedKeys.has(key) && !isRecentlyEjected(incoming.id, mt)) {
+      result.push(incoming);
+      usedKeys.add(key);
+    }
+  }
+
+  return result;
+}
 
 // Promessa em voo para deduplicação absoluta no frontend (Single-Flight Pattern)
 let inflightFeedPromise: Promise<void> | null = null;
+let pendingForcedFollowUp: FetchFeedOptions | null = null;
 const inflightRefreshPromises: Record<string, Promise<{ refreshed: boolean; count: number }> | null> = {};
 let autoHealTimer: ReturnType<typeof setTimeout> | null = null;
 let autoHealAttempts = 0;
@@ -73,6 +231,7 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
   recentVibeItems: [],
   upcomingData: { movies: [], series: [] },
   personasData: [],
+  removingKeys: {},
 
   isLoadingExplore: true,
   isLoadingRecentVibe: true,
@@ -86,9 +245,16 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
   lastFetchedUpcoming: null,
   lastFetchedPersonas: null,
 
-  fetchFeed: async (force = false) => {
-    // 1. Se já existe uma requisição em andamento, anexa à mesma promessa (zero requisições duplicadas)
+  fetchFeed: async (force = false, options?: FetchFeedOptions) => {
+    // 1. Se já existe uma requisição em andamento:
+    //    - Sem force: reutiliza a promessa atual.
+    //    - Com force (ex.: reposição após POST /api/my-list): agenda revalidação imediata após o voo atual terminar.
     if (inflightFeedPromise) {
+      if (force) {
+        pendingForcedFollowUp = {
+          preserveOrder: pendingForcedFollowUp?.preserveOrder ?? options?.preserveOrder,
+        };
+      }
       return inflightFeedPromise;
     }
 
@@ -116,44 +282,117 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
       });
     }
 
+    const preserveOrder = Boolean(options?.preserveOrder && hasData);
+
     inflightFeedPromise = (async () => {
       try {
         const res = await api.get<FeedResponse>("/api/recommendations/feed");
         if (res.data) {
+          const rawExplore = (res.data.explore || []).filter(
+            (i) => !isRecentlyEjected(i.id, i.media_type)
+          );
+          const rawVibe = (res.data.recent_vibe || []).filter(
+            (i) => !isRecentlyEjected(i.id, i.media_type)
+          );
           const up = res.data.upcoming || { movies: [], series: [] };
-          const upMovies = up.movies || [];
-          const upSeries = up.series || up.tv || [];
-          const vibe = res.data.recent_vibe || [];
+          const rawUpMovies = (up.movies || []).filter(
+            (i) => !isRecentlyEjected(i.id, "movie")
+          );
+          const rawUpSeries = (up.series || up.tv || []).filter(
+            (i) => !isRecentlyEjected(i.id, "tv")
+          );
+          const rawPersonas = (res.data.personas || []).map((p) => ({
+            ...p,
+            recommendations: (p.recommendations || []).filter(
+              (i) => !isRecentlyEjected(i.id, i.media_type)
+            ),
+          }));
+
           const nowTs = Date.now();
-          set({
-            exploreItems: res.data.explore || [],
-            recentVibeItems: vibe,
-            upcomingData: {
-              movies: upMovies,
-              series: upSeries,
-            },
-            personasData: res.data.personas || [],
-            lastFetchedFeed: nowTs,
-            lastFetchedExplore: nowTs,
-            lastFetchedUpcoming: nowTs,
-            lastFetchedPersonas: nowTs,
+
+          set((prev) => {
+            let finalExplore = rawExplore;
+            let finalVibe = rawVibe;
+            let finalUpMovies = rawUpMovies;
+            let finalUpSeries = rawUpSeries;
+            let finalPersonas = rawPersonas;
+
+            if (preserveOrder) {
+              const prevMovies = prev.exploreItems.filter((i) => i.media_type === "movie");
+              const prevSeries = prev.exploreItems.filter((i) => i.media_type === "tv");
+              const nextMovies = rawExplore.filter((i) => i.media_type === "movie");
+              const nextSeries = rawExplore.filter((i) => i.media_type === "tv");
+              finalExplore = [
+                ...mergePreservingOrder(prevMovies, nextMovies, "movie"),
+                ...mergePreservingOrder(prevSeries, nextSeries, "tv"),
+              ];
+              finalVibe = mergePreservingOrder(prev.recentVibeItems, rawVibe);
+              finalUpMovies = mergePreservingOrder(prev.upcomingData.movies, rawUpMovies, "movie");
+              finalUpSeries = mergePreservingOrder(prev.upcomingData.series, rawUpSeries, "tv");
+
+              const prevPersonaMap = new Map(prev.personasData.map((p) => [p.id, p]));
+              finalPersonas = rawPersonas.map((np) => {
+                const existingP = prevPersonaMap.get(np.id);
+                if (!existingP) return np;
+                return {
+                  ...np,
+                  recommendations: mergePreservingOrder(
+                    existingP.recommendations || [],
+                    np.recommendations || []
+                  ),
+                };
+              });
+            }
+
+            // Atualiza presença conhecida das seções
+            if (finalExplore.some((i) => i.media_type === "movie")) sectionPresence.movies = true;
+            if (finalExplore.some((i) => i.media_type === "tv")) sectionPresence.series = true;
+            if (finalVibe.length > 0) sectionPresence.vibe = true;
+            if (finalUpMovies.length > 0) sectionPresence.upcomingMovies = true;
+            if (finalUpSeries.length > 0) sectionPresence.upcomingSeries = true;
+            for (const p of finalPersonas) {
+              if (p.recommendations && p.recommendations.length > 0) {
+                sectionPresence.personaIds.add(p.id);
+              }
+            }
+
+            return {
+              exploreItems: finalExplore,
+              recentVibeItems: finalVibe,
+              upcomingData: {
+                movies: finalUpMovies,
+                series: finalUpSeries,
+              },
+              personasData: finalPersonas,
+              lastFetchedFeed: nowTs,
+              lastFetchedExplore: nowTs,
+              lastFetchedUpcoming: nowTs,
+              lastFetchedPersonas: nowTs,
+            };
           });
 
           // Se o backend sinalizou recálculo de cura em andamento (seção vazia ou abaixo do mínimo), reconsulta silenciosamente
-          const nextExplore = res.data.explore || [];
-          const exploreMoviesCount = nextExplore.filter((i) => i.media_type === "movie").length;
-          const exploreTvCount = nextExplore.filter((i) => i.media_type === "tv").length;
+          const afterState = get();
+          const exploreMoviesCount = afterState.exploreItems.filter((i) => i.media_type === "movie").length;
+          const exploreTvCount = afterState.exploreItems.filter((i) => i.media_type === "tv").length;
+          const personaBelowMin = afterState.personasData.some(
+            (p) =>
+              sectionPresence.personaIds.has(p.id) &&
+              (p.recommendations?.length || 0) < MIN_PERSONA_ITEMS
+          );
           const missingSection =
-            vibe.length === 0 ||
-            (upMovies.length === 0 && upSeries.length === 0) ||
-            (exploreMoviesCount > 0 && exploreMoviesCount < MIN_EXPLORE_PER_TYPE) ||
-            (exploreTvCount > 0 && exploreTvCount < MIN_EXPLORE_PER_TYPE);
+            afterState.recentVibeItems.length < MIN_RECENT_VIBE ||
+            (afterState.upcomingData.movies.length === 0 && afterState.upcomingData.series.length === 0) ||
+            (sectionPresence.movies && exploreMoviesCount < MIN_EXPLORE_PER_TYPE) ||
+            (sectionPresence.series && exploreTvCount < MIN_EXPLORE_PER_TYPE) ||
+            personaBelowMin;
+
           if (res.data.is_stale && missingSection && autoHealAttempts < 3) {
             autoHealAttempts += 1;
             if (autoHealTimer) clearTimeout(autoHealTimer);
             autoHealTimer = setTimeout(() => {
               autoHealTimer = null;
-              get().fetchFeed(true);
+              get().fetchFeed(true, { preserveOrder: true });
             }, 9000);
           } else if (!missingSection) {
             autoHealAttempts = 0;
@@ -169,6 +408,11 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
           isLoadingPersonas: false,
         });
         inflightFeedPromise = null;
+        if (pendingForcedFollowUp) {
+          const followUpOpts = pendingForcedFollowUp;
+          pendingForcedFollowUp = null;
+          get().fetchFeed(true, followUpOpts);
+        }
       }
     })();
 
@@ -237,32 +481,190 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
     return promise;
   },
 
-  dismissItem: (itemId: number) => {
-    const prevExplore = get().exploreItems;
-    const hadMovies = prevExplore.some((i) => i.media_type === "movie");
-    const hadSeries = prevExplore.some((i) => i.media_type === "tv");
+  hasRecommendationItem: (itemId: number, mediaType?: "movie" | "tv") => {
+    const state = get();
+    const numId = Number(itemId);
+    if (!numId || Number.isNaN(numId)) return false;
+
+    if (state.exploreItems.some((i) => matchesMediaTarget(i, numId, mediaType))) {
+      return true;
+    }
+    if (state.recentVibeItems.some((i) => matchesMediaTarget(i, numId, mediaType))) {
+      return true;
+    }
+    if (state.upcomingData.movies.some((i) => matchesMediaTarget(i, numId, mediaType, "movie"))) {
+      return true;
+    }
+    if (state.upcomingData.series.some((i) => matchesMediaTarget(i, numId, mediaType, "tv"))) {
+      return true;
+    }
+    for (const p of state.personasData) {
+      if ((p.recommendations || []).some((i) => matchesMediaTarget(i, numId, mediaType))) {
+        return true;
+      }
+    }
+    return false;
+  },
+
+  animateAndEjectItem: (itemId: number, mediaType?: "movie" | "tv") => {
+    const numId = Number(itemId);
+    if (!numId || Number.isNaN(numId)) return;
+
+    markRecentlyEjected(numId, mediaType);
+    const key = buildExploreMediaKey(numId, mediaType);
+
+    // Registra presença prévia das seções antes da ejeção
+    const cur = get();
+    if (cur.exploreItems.some((i) => i.media_type === "movie")) sectionPresence.movies = true;
+    if (cur.exploreItems.some((i) => i.media_type === "tv")) sectionPresence.series = true;
+    if (cur.recentVibeItems.length > 0) sectionPresence.vibe = true;
+    if (cur.upcomingData.movies.length > 0) sectionPresence.upcomingMovies = true;
+    if (cur.upcomingData.series.length > 0) sectionPresence.upcomingSeries = true;
+    for (const p of cur.personasData) {
+      if (p.recommendations && p.recommendations.length > 0) {
+        sectionPresence.personaIds.add(p.id);
+      }
+    }
 
     set((state) => ({
-      exploreItems: state.exploreItems.filter((i) => i.id !== itemId),
-      recentVibeItems: state.recentVibeItems.filter((i) => i.id !== itemId),
-      upcomingData: {
-        movies: state.upcomingData.movies.filter((i) => i.id !== itemId),
-        series: state.upcomingData.series.filter((i) => i.id !== itemId),
+      removingKeys: {
+        ...state.removingKeys,
+        [key]: true,
       },
-      personasData: state.personasData.map((p) => ({
-        ...p,
-        recommendations: p.recommendations ? p.recommendations.filter((i) => i.id !== itemId) : [],
-      })),
-      lastFetchedFeed: null,
-      lastFetchedExplore: null,
     }));
 
-    const nextExplore = get().exploreItems;
-    const moviesCount = nextExplore.filter((i) => i.media_type === "movie").length;
-    const seriesCount = nextExplore.filter((i) => i.media_type === "tv").length;
-    if ((hadMovies && moviesCount < MIN_EXPLORE_PER_TYPE) || (hadSeries && seriesCount < MIN_EXPLORE_PER_TYPE)) {
-      get().fetchFeed(true);
+    const existingTimer = ejectTimers.get(key);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      ejectTimers.delete(key);
+      get().ejectItem(numId, mediaType, { skipAutoReplenish: true });
+    }, 300);
+
+    ejectTimers.set(key, timer);
+  },
+
+  ejectItem: (
+    itemId: number,
+    mediaType?: "movie" | "tv",
+    options?: EjectItemOptions
+  ) => {
+    const numId = Number(itemId);
+    if (!numId || Number.isNaN(numId)) return;
+
+    markRecentlyEjected(numId, mediaType);
+    const key = buildExploreMediaKey(numId, mediaType);
+    const existingTimer = ejectTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      ejectTimers.delete(key);
     }
+
+    const prev = get();
+    if (prev.exploreItems.some((i) => i.media_type === "movie")) sectionPresence.movies = true;
+    if (prev.exploreItems.some((i) => i.media_type === "tv")) sectionPresence.series = true;
+    if (prev.recentVibeItems.length > 0) sectionPresence.vibe = true;
+    if (prev.upcomingData.movies.length > 0) sectionPresence.upcomingMovies = true;
+    if (prev.upcomingData.series.length > 0) sectionPresence.upcomingSeries = true;
+    for (const p of prev.personasData) {
+      if (p.recommendations && p.recommendations.length > 0) {
+        sectionPresence.personaIds.add(p.id);
+      }
+    }
+
+    set((state) => {
+      const nextRemoving = { ...state.removingKeys };
+      delete nextRemoving[key];
+      delete nextRemoving[`any:${numId}`];
+      if (!mediaType) {
+        delete nextRemoving[`movie:${numId}`];
+        delete nextRemoving[`tv:${numId}`];
+      }
+
+      return {
+        removingKeys: nextRemoving,
+        exploreItems: state.exploreItems.filter(
+          (i) => !matchesMediaTarget(i, numId, mediaType)
+        ),
+        recentVibeItems: state.recentVibeItems.filter(
+          (i) => !matchesMediaTarget(i, numId, mediaType)
+        ),
+        upcomingData: {
+          movies: state.upcomingData.movies.filter(
+            (i) => !matchesMediaTarget(i, numId, mediaType, "movie")
+          ),
+          series: state.upcomingData.series.filter(
+            (i) => !matchesMediaTarget(i, numId, mediaType, "tv")
+          ),
+        },
+        personasData: state.personasData.map((p) => ({
+          ...p,
+          recommendations: p.recommendations
+            ? p.recommendations.filter((i) => !matchesMediaTarget(i, numId, mediaType))
+            : [],
+        })),
+        lastFetchedFeed: null,
+        lastFetchedExplore: null,
+        lastFetchedUpcoming: null,
+        lastFetchedPersonas: null,
+      };
+    });
+
+    if (!options?.skipAutoReplenish) {
+      get().replenishIfNeeded();
+    }
+  },
+
+  unmarkEjectedItem: (itemId: number, mediaType?: "movie" | "tv") => {
+    const numId = Number(itemId);
+    if (mediaType === "movie" || mediaType === "tv") {
+      recentlyEjectedMap.delete(`${mediaType}:${numId}`);
+    } else {
+      recentlyEjectedMap.delete(`movie:${numId}`);
+      recentlyEjectedMap.delete(`tv:${numId}`);
+    }
+    const key = buildExploreMediaKey(numId, mediaType);
+    const timer = ejectTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      ejectTimers.delete(key);
+    }
+    set((state) => {
+      const nextRemoving = { ...state.removingKeys };
+      delete nextRemoving[key];
+      delete nextRemoving[`any:${numId}`];
+      return { removingKeys: nextRemoving };
+    });
+  },
+
+  replenishIfNeeded: async () => {
+    const cur = get();
+    const moviesCount = cur.exploreItems.filter((i) => i.media_type === "movie").length;
+    const seriesCount = cur.exploreItems.filter((i) => i.media_type === "tv").length;
+    const vibeCount = cur.recentVibeItems.length;
+    const upMoviesCount = cur.upcomingData.movies.length;
+    const upSeriesCount = cur.upcomingData.series.length;
+    const anyPersonaLow = cur.personasData.some(
+      (p) =>
+        sectionPresence.personaIds.has(p.id) &&
+        (p.recommendations?.length || 0) < MIN_PERSONA_ITEMS + REPLENISH_BUFFER
+    );
+
+    const needsReplenish =
+      (sectionPresence.movies && moviesCount < MIN_EXPLORE_PER_TYPE + REPLENISH_BUFFER) ||
+      (sectionPresence.series && seriesCount < MIN_EXPLORE_PER_TYPE + REPLENISH_BUFFER) ||
+      (sectionPresence.vibe && vibeCount < MIN_RECENT_VIBE + REPLENISH_BUFFER) ||
+      (sectionPresence.upcomingMovies && upMoviesCount < MIN_UPCOMING_PER_TYPE + REPLENISH_BUFFER) ||
+      (sectionPresence.upcomingSeries && upSeriesCount < MIN_UPCOMING_PER_TYPE + REPLENISH_BUFFER) ||
+      anyPersonaLow;
+
+    if (needsReplenish) {
+      await get().fetchFeed(true, { preserveOrder: true });
+    }
+  },
+
+  dismissItem: (itemId: number, mediaType?: "movie" | "tv") => {
+    get().ejectItem(itemId, mediaType);
   },
 
   invalidateFeedCache: () => {
@@ -279,12 +681,27 @@ export const useExploreStore = create<ExploreStoreState>((set, get) => ({
       clearTimeout(autoHealTimer);
       autoHealTimer = null;
     }
+    for (const timer of ejectTimers.values()) {
+      clearTimeout(timer);
+    }
+    ejectTimers.clear();
+    recentlyEjectedMap.clear();
+    pendingForcedFollowUp = null;
+    sectionPresence = {
+      movies: false,
+      series: false,
+      vibe: false,
+      upcomingMovies: false,
+      upcomingSeries: false,
+      personaIds: new Set<string>(),
+    };
     autoHealAttempts = 0;
     set({
       exploreItems: [],
       recentVibeItems: [],
       upcomingData: { movies: [], series: [] },
       personasData: [],
+      removingKeys: {},
       isLoadingExplore: true,
       isLoadingRecentVibe: true,
       isLoadingUpcoming: true,
