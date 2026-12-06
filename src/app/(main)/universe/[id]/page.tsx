@@ -18,6 +18,10 @@ import {
   EyeOff,
   Ban,
   Sparkles,
+  Bookmark,
+  Check,
+  XCircle,
+  StarOff,
 } from "lucide-react";
 import { UserFollowedUniverse, UniverseFollowedItem } from "@/types/universes";
 import {
@@ -88,7 +92,27 @@ export default function UniversePage() {
   const [isFollowModalOpen, setIsFollowModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "core" | "movie" | "tv">("all");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "plan_to_watch" | "upcoming" | "watching" | "completed" | "dropped"
+  >("all");
+  const [ratingFilter, setRatingFilter] = useState<"all" | "unrated" | "rated">("all");
   const [showIgnored, setShowIgnored] = useState(false);
+
+  const handleStatusFilterChange = (
+    next: "all" | "plan_to_watch" | "upcoming" | "watching" | "completed" | "dropped"
+  ) => {
+    setStatusFilter(next);
+    if (next === "plan_to_watch" || next === "upcoming") {
+      setRatingFilter("all");
+    }
+  };
+
+  const handleRatingFilterChange = (next: "all" | "unrated" | "rated") => {
+    setRatingFilter(next);
+    if (next !== "all" && (statusFilter === "plan_to_watch" || statusFilter === "upcoming")) {
+      setStatusFilter("all");
+    }
+  };
 
   const listItems = useMyListStore((s) => s.items);
   const fetchMyList = useMyListStore((s) => s.fetchMyList);
@@ -522,7 +546,22 @@ export default function UniversePage() {
     (it) => it.content_tier !== "satellite" && (!it.is_ignored || showIgnored)
   ).length;
 
-  const filteredItems = (universe.items || []).filter((item) => {
+  const getEffectiveStatus = (item: UniverseFollowedItem): string | null => {
+    const saved = listItems[item.tmdb_id];
+    const matched = saved && saved.media_type === item.media_type ? saved : undefined;
+    return matched?.status ?? item.status ?? null;
+  };
+
+  const getEffectiveRating = (item: UniverseFollowedItem): number | null => {
+    const saved = listItems[item.tmdb_id];
+    const matched = saved && saved.media_type === item.media_type ? saved : undefined;
+    return matched?.rating ?? item.rating ?? null;
+  };
+
+  const isCompletedStatus = (st: string | null) => st === "completed" || st === "watched";
+  const isRatedValue = (rt: number | null) => typeof rt === "number" && rt > 0;
+
+  const baseItems = (universe.items || []).filter((item) => {
     if (!showIgnored && item.is_ignored) return false;
     if (typeFilter === "core" && item.content_tier === "satellite") return false;
     if ((typeFilter === "movie" || typeFilter === "tv") && item.media_type !== typeFilter) return false;
@@ -534,6 +573,44 @@ export default function UniversePage() {
     }
     return true;
   });
+
+  const statusCounts = {
+    all: baseItems.length,
+    plan_to_watch: baseItems.filter((it) => getEffectiveStatus(it) === "plan_to_watch").length,
+    upcoming: baseItems.filter((it) => getEffectiveStatus(it) === "upcoming").length,
+    watching: baseItems.filter((it) => getEffectiveStatus(it) === "watching").length,
+    completed: baseItems.filter((it) => isCompletedStatus(getEffectiveStatus(it))).length,
+    dropped: baseItems.filter((it) => getEffectiveStatus(it) === "dropped").length,
+  };
+
+  const statusFilteredItems = baseItems.filter((item) => {
+    if (statusFilter === "all") return true;
+    const st = getEffectiveStatus(item);
+    if (statusFilter === "completed") return isCompletedStatus(st);
+    return st === statusFilter;
+  });
+
+  const ratingCounts = {
+    all: statusFilteredItems.length,
+    unrated: statusFilteredItems.filter((it) => {
+      const rt = getEffectiveRating(it);
+      const st = getEffectiveStatus(it);
+      return !isRatedValue(rt) && (statusFilter !== "all" || isCompletedStatus(st));
+    }).length,
+    rated: statusFilteredItems.filter((it) => isRatedValue(getEffectiveRating(it))).length,
+  };
+
+  const filteredItems = statusFilteredItems.filter((item) => {
+    if (ratingFilter === "all") return true;
+    const rt = getEffectiveRating(item);
+    if (ratingFilter === "rated") return isRatedValue(rt);
+    const st = getEffectiveStatus(item);
+    return !isRatedValue(rt) && (statusFilter !== "all" || isCompletedStatus(st));
+  });
+
+  const hasPersonalFilterData = (universe.items || []).some(
+    (it) => Boolean(getEffectiveStatus(it)) || isRatedValue(getEffectiveRating(it))
+  );
 
   return (
     <div className="max-w-6xl mx-auto pb-12">
@@ -725,7 +802,11 @@ export default function UniversePage() {
                 Obras do Universo
                 <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary text-muted-foreground">
                   {filteredItems.length}
-                  {searchQuery.trim() || typeFilter !== "all" || !showIgnored
+                  {searchQuery.trim() ||
+                  typeFilter !== "all" ||
+                  !showIgnored ||
+                  statusFilter !== "all" ||
+                  ratingFilter !== "all"
                     ? ` de ${universe.items.length}`
                     : ""}
                 </span>
@@ -816,6 +897,172 @@ export default function UniversePage() {
               </div>
             )}
           </div>
+
+          {hasPersonalFilterData && (
+            <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-card/50 border border-border/50 text-xs">
+              <span className="text-muted-foreground font-medium mr-0.5">
+                Status:
+              </span>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFilterChange("all")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                  statusFilter === "all"
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                }`}
+              >
+                Todos ({statusCounts.all})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFilterChange("plan_to_watch")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                  statusFilter === "plan_to_watch"
+                    ? "bg-blue-600 text-white border-blue-500 shadow-sm"
+                    : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                }`}
+              >
+                <Bookmark
+                  className={`w-3 h-3 ${
+                    statusFilter === "plan_to_watch" ? "text-white" : "text-blue-400"
+                  }`}
+                />
+                Quero Ver ({statusCounts.plan_to_watch})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFilterChange("upcoming")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                  statusFilter === "upcoming"
+                    ? "bg-purple-600 text-white border-purple-500 shadow-sm"
+                    : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                }`}
+              >
+                <Sparkles
+                  className={`w-3 h-3 ${
+                    statusFilter === "upcoming" ? "text-white" : "text-purple-400"
+                  }`}
+                />
+                Aguardando ({statusCounts.upcoming})
+              </button>
+
+              {(statusCounts.watching > 0 || statusFilter === "watching") && (
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange("watching")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                    statusFilter === "watching"
+                      ? "bg-amber-600 text-white border-amber-500 shadow-sm"
+                      : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      statusFilter === "watching" ? "bg-white" : "bg-amber-400"
+                    }`}
+                  />
+                  Assistindo ({statusCounts.watching})
+                </button>
+              )}
+
+              {(statusCounts.completed > 0 || statusFilter === "completed") && (
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange("completed")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                    statusFilter === "completed"
+                      ? "bg-emerald-600 text-white border-emerald-500 shadow-sm"
+                      : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                  }`}
+                >
+                  <Check
+                    className={`w-3 h-3 ${
+                      statusFilter === "completed" ? "text-white" : "text-emerald-400"
+                    }`}
+                  />
+                  Concluídos ({statusCounts.completed})
+                </button>
+              )}
+
+              {(statusCounts.dropped > 0 || statusFilter === "dropped") && (
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange("dropped")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                    statusFilter === "dropped"
+                      ? "bg-rose-600 text-white border-rose-500 shadow-sm"
+                      : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                  }`}
+                >
+                  <XCircle
+                    className={`w-3 h-3 ${
+                      statusFilter === "dropped" ? "text-white" : "text-rose-400"
+                    }`}
+                  />
+                  Abandonados ({statusCounts.dropped})
+                </button>
+              )}
+
+              <span
+                className="hidden sm:inline-block h-4 w-px bg-border/60 mx-1"
+                aria-hidden="true"
+              />
+
+              <span className="text-muted-foreground font-medium mr-0.5">
+                Nota:
+              </span>
+
+              <button
+                type="button"
+                onClick={() => handleRatingFilterChange("all")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                  ratingFilter === "all"
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                }`}
+              >
+                Todas ({ratingCounts.all})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRatingFilterChange("unrated")}
+                title="Obras assistidas sem nota"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                  ratingFilter === "unrated"
+                    ? "bg-amber-500 text-zinc-950 border-amber-400 font-semibold shadow-sm"
+                    : "bg-secondary/60 hover:bg-secondary text-amber-300/90 hover:text-amber-200 border-border/50"
+                }`}
+              >
+                <StarOff className="w-3 h-3" />
+                Sem nota ({ratingCounts.unrated})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRatingFilterChange("rated")}
+                title="Obras avaliadas com nota"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
+                  ratingFilter === "rated"
+                    ? "bg-amber-500 text-zinc-950 border-amber-400 font-semibold shadow-sm"
+                    : "bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border-border/50"
+                }`}
+              >
+                <Star
+                  className={`w-3 h-3 ${
+                    ratingFilter === "rated"
+                      ? "fill-zinc-950 text-zinc-950"
+                      : "fill-amber-400 text-amber-400"
+                  }`}
+                />
+                Com nota ({ratingCounts.rated})
+              </button>
+            </div>
+          )}
 
           {satelliteSummary.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-card/50 border border-border/50 text-xs">
@@ -946,6 +1193,8 @@ export default function UniversePage() {
                   onClick={() => {
                     setSearchQuery("");
                     setTypeFilter("all");
+                    setStatusFilter("all");
+                    setRatingFilter("all");
                   }}
                   className="cursor-pointer"
                 >
