@@ -39,7 +39,8 @@ interface MemoryMatchScoreEntry {
   updatedAt: number;
 }
 
-const STORAGE_PREFIX = "omniwatch:match-scores:v1:";
+const LEGACY_STORAGE_PREFIX = "omniwatch:match-scores:v1:";
+const STORAGE_PREFIX = "omniwatch:match-scores:v2:";
 const MAX_PERSISTED_SCORES = 300;
 
 let hydratedScope = "";
@@ -62,6 +63,7 @@ function hydratePersistentScoresIfNeeded(): void {
   hydratedScope = scope;
 
   try {
+    window.localStorage.removeItem(`${LEGACY_STORAGE_PREFIX}${scope}`);
     const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${scope}`);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Record<string, PersistedMatchScoreEntry>;
@@ -194,6 +196,8 @@ export async function getItemMatchScore(
 
     const prevRounded = getRoundedMatchPercent(existing?.data);
     const nextRounded = getRoundedMatchPercent(value);
+    const prevTagsSig = (existing?.data?.match_tags ?? []).join("|");
+    const nextTagsSig = (value?.match_tags ?? []).join("|");
 
     matchScoreMemoryCache.set(key, {
       data: value,
@@ -202,7 +206,7 @@ export async function getItemMatchScore(
       updatedAt: Date.now(),
     });
 
-    if (prevRounded !== nextRounded) {
+    if (prevRounded !== nextRounded || prevTagsSig !== nextTagsSig) {
       persistScoresToStorage();
     }
     return value;
@@ -268,7 +272,13 @@ export async function getBatchMatchScores(
 
         const prevRounded = getRoundedMatchPercent(prevEntry?.data);
         const nextRounded = getRoundedMatchPercent(normalized);
-        if (prevRounded !== nextRounded || (!prevEntry && normalized)) {
+        const prevTagsSig = (prevEntry?.data?.match_tags ?? []).join("|");
+        const nextTagsSig = (normalized?.match_tags ?? []).join("|");
+        if (
+          prevRounded !== nextRounded ||
+          prevTagsSig !== nextTagsSig ||
+          (!prevEntry && normalized)
+        ) {
           shouldPersistStorage = true;
         }
 

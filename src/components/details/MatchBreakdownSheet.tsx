@@ -32,6 +32,7 @@ import {
 import { PosterImage } from "@/components/shared/PosterImage";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
+import { useMyListStore } from "@/store/useMyListStore";
 
 export interface MatchPillar {
   key: "semantic" | "genres" | "themes" | "talent" | "language" | "format" | string;
@@ -82,6 +83,10 @@ export interface MatchScoreBreakdown {
   tier_label: string;
   summary: string;
   is_preliminary: boolean;
+  is_in_library?: boolean;
+  is_leave_one_out?: boolean;
+  user_status?: string | null;
+  user_rating?: number | null;
   user_item_count: number;
   semantic_available: boolean;
   pillars: MatchPillar[];
@@ -95,6 +100,8 @@ export interface MatchScoreData {
   match_score: number;
   match_tags: string[];
   is_preliminary?: boolean;
+  is_leave_one_out?: boolean;
+  user_status?: string | null;
   backdrop_path?: string | null;
   breakdown?: MatchScoreBreakdown | null;
 }
@@ -311,6 +318,24 @@ export function MatchBreakdownSheet({
     cachedInsight ?? (insightState?.key === insightKey ? insightState.data : null);
   const isInsightLoading = open && !activeInsight;
 
+  const savedItem = useMyListStore((s) => {
+    const item = s.items[tmdbId];
+    return item && (!item.media_type || item.media_type === mediaType)
+      ? item
+      : undefined;
+  });
+  const effectiveStatus = savedItem?.status ?? breakdown.user_status ?? null;
+  const effectiveRating =
+    savedItem?.rating && savedItem.rating > 0
+      ? savedItem.rating
+      : breakdown.user_rating && breakdown.user_rating > 0
+        ? breakdown.user_rating
+        : null;
+  const isConsumedOrLoo =
+    Boolean(breakdown.is_leave_one_out) ||
+    effectiveStatus === "completed" ||
+    effectiveStatus === "watching";
+
   const primaryPersona = breakdown.personas.find((p) => p.is_primary);
   const topPillars = [...breakdown.pillars]
     .filter((p) => p.key in PILLAR_IMPORTANCE_WEIGHTS && p.status !== "novelty")
@@ -373,12 +398,22 @@ export function MatchBreakdownSheet({
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/15 text-primary border border-primary/25">
                     {breakdown.tier_label}
                   </span>
+                  {effectiveRating !== null && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 tabular-nums">
+                      <Star className="w-3 h-3 fill-current" />
+                      <span>
+                        Sua nota: {effectiveRating.toFixed(1).replace(/\.0$/, "")}
+                      </span>
+                    </span>
+                  )}
                 </div>
 
                 <p className="text-xs font-medium text-muted-foreground truncate">
                   {primaryPersona
                     ? `${primaryPersona.emoji} ${primaryPersona.name}`
-                    : "Baseado no seu perfil de gosto"}
+                    : isConsumedOrLoo
+                      ? "Sintonia com o restante do seu perfil"
+                      : "Baseado no seu perfil de gosto"}
                 </p>
 
                 {topPillars.length > 0 && (
@@ -426,6 +461,15 @@ export function MatchBreakdownSheet({
               )}
             </div>
 
+            {isConsumedOrLoo && !breakdown.is_preliminary && (
+              <div className="flex items-start gap-2 rounded-xl px-3 py-2 bg-muted/60 border border-border/70 text-muted-foreground text-xs leading-snug">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-500" />
+                <span>
+                  Compatibilidade calculada com o <strong>restante da sua biblioteca</strong>, sem contar esta obra no perfil.
+                </span>
+              </div>
+            )}
+
             {breakdown.is_preliminary && (
               <div className="flex items-start gap-2 rounded-xl px-3 py-2 bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-300 text-xs leading-snug">
                 <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -446,7 +490,9 @@ export function MatchBreakdownSheet({
             <section className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  Porque lembrou sua biblioteca
+                  {isConsumedOrLoo
+                    ? "Conexões com o resto da biblioteca"
+                    : "Porque lembrou sua biblioteca"}
                 </h3>
                 <span className="text-[11px] text-muted-foreground font-medium">
                   Conexões diretas

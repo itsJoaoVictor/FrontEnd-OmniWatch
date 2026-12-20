@@ -12,6 +12,7 @@ import {
   MatchBreakdownSheet,
   type MatchScoreData,
 } from "./MatchBreakdownSheet";
+import { useMyListStore } from "@/store/useMyListStore";
 
 interface MatchScoreBadgeProps {
   tmdbId: number;
@@ -28,6 +29,13 @@ export function MatchScoreBadge({
   backdropPath,
 }: MatchScoreBadgeProps) {
   const itemKey = `${mediaType}-${tmdbId}`;
+  const listRevision = useMyListStore((s) => s.listRevision);
+  const savedItem = useMyListStore((s) => {
+    const item = s.items[tmdbId];
+    return item && (!item.media_type || item.media_type === mediaType)
+      ? item
+      : undefined;
+  });
   const initialCached = getCachedMatchScore(mediaType, tmdbId);
   const [state, setState] = useState<{
     key: string;
@@ -49,7 +57,16 @@ export function MatchScoreBadge({
             const nextPct = getRoundedMatchPercent(nextData);
             const hadBreakdown = Boolean(prev.data?.breakdown);
             const hasBreakdownNow = Boolean(nextData?.breakdown);
-            if (prevPct === nextPct && hadBreakdown === hasBreakdownNow) {
+            const prevTags = (prev.data?.match_tags ?? []).join("|");
+            const nextTags = (nextData?.match_tags ?? []).join("|");
+            const prevStatus = prev.data?.user_status ?? null;
+            const nextStatus = nextData?.user_status ?? null;
+            if (
+              prevPct === nextPct &&
+              hadBreakdown === hasBreakdownNow &&
+              prevTags === nextTags &&
+              prevStatus === nextStatus
+            ) {
               return prev;
             }
           }
@@ -63,7 +80,7 @@ export function MatchScoreBadge({
     return () => {
       cancelled = true;
     };
-  }, [tmdbId, mediaType, itemKey]);
+  }, [tmdbId, mediaType, itemKey, listRevision]);
 
   const loading = state?.key !== itemKey;
   const data = loading ? null : state?.data ?? null;
@@ -73,6 +90,16 @@ export function MatchScoreBadge({
 
   const roundedScore = Math.max(0, Math.min(100, Math.round(data.match_score)));
   const hasBreakdown = Boolean(data.breakdown);
+  const effectiveStatus =
+    savedItem?.status ?? data.user_status ?? data.breakdown?.user_status ?? null;
+
+  const subtitleLabel = data.is_preliminary
+    ? "Match Preliminar"
+    : effectiveStatus === "completed" || effectiveStatus === "watching"
+      ? "Sintonia com o restante do seu perfil"
+      : effectiveStatus === "dropped"
+        ? "Afinidade teórica com o seu perfil"
+        : "Baseado no seu perfil de gosto";
 
   const cardBody = (
     <>
@@ -83,9 +110,7 @@ export function MatchScoreBadge({
             <span className="tabular-nums">{roundedScore}% de Compatibilidade</span>
           </div>
           <span className="text-xs text-muted-foreground font-medium">
-            {data.is_preliminary
-              ? "Match Preliminar"
-              : "Baseado no seu perfil de gosto"}
+            {subtitleLabel}
           </span>
         </div>
 
@@ -107,6 +132,8 @@ export function MatchScoreBadge({
       {data.match_tags && data.match_tags.length > 0 && (() => {
         const isHero =
           data.match_tags[0].startsWith("🍿") ||
+          data.match_tags[0].startsWith("❤️") ||
+          data.match_tags[0].startsWith("🔄") ||
           data.match_tags[0].startsWith("🎬") ||
           data.match_tags[0].startsWith("🌟") ||
           data.match_tags[0].startsWith("🚀");
