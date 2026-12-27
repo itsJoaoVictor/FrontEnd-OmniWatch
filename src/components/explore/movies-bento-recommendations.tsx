@@ -17,6 +17,10 @@ import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
 import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
+import {
+  TelemetryCardWrapper,
+  trackRecommendationEvent,
+} from "@/services/recommendationTelemetry";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import { MovieDetailsResponse } from "@/types/details";
 import {
@@ -272,6 +276,15 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
     e.stopPropagation();
 
     const displayTitle = item.title || item.name || "Filme";
+    const dismissPos = Math.max(0, moviesList.findIndex((m) => m.id === item.id));
+    trackRecommendationEvent({
+      tmdb_id: item.id,
+      media_type: "movie",
+      event_type: "dismiss",
+      carousel_type: "explore",
+      position: dismissPos,
+      score_presented: item.match_score,
+    });
     setHiddenIds((prev) => new Set(prev).add(item.id));
 
     try {
@@ -459,6 +472,16 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                 <Link
                   href={`/movie/${hero.id}`}
                   prefetch={false}
+                  onClick={() =>
+                    trackRecommendationEvent({
+                      tmdb_id: hero.id,
+                      media_type: "movie",
+                      event_type: "click",
+                      carousel_type: "explore",
+                      position: 0,
+                      score_presented: hero.match_score,
+                    })
+                  }
                   className="w-28 aspect-[2/3] rounded-xl overflow-hidden border border-white/25 shadow-2xl shrink-0 hover:scale-[1.03] transition-transform"
                 >
                   <PosterImage
@@ -492,7 +515,21 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                     )}
                   </div>
 
-                  <Link href={`/movie/${hero.id}`} prefetch={false} className="block group/title">
+                  <Link
+                    href={`/movie/${hero.id}`}
+                    prefetch={false}
+                    onClick={() =>
+                      trackRecommendationEvent({
+                        tmdb_id: hero.id,
+                        media_type: "movie",
+                        event_type: "click",
+                        carousel_type: "explore",
+                        position: 0,
+                        score_presented: hero.match_score,
+                      })
+                    }
+                    className="block group/title"
+                  >
                     <h3 className="text-2xl md:text-[28px] font-extrabold leading-tight tracking-tight mb-2 drop-shadow-md group-hover/title:text-primary transition-colors line-clamp-2">
                       {heroTitle}
                     </h3>
@@ -544,6 +581,16 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                     <Link
                       href={`/movie/${hero.id}`}
                       prefetch={false}
+                      onClick={() =>
+                        trackRecommendationEvent({
+                          tmdb_id: hero.id,
+                          media_type: "movie",
+                          event_type: "click",
+                          carousel_type: "explore",
+                          position: 0,
+                          score_presented: hero.match_score,
+                        })
+                      }
                       className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl text-sm font-semibold bg-white/12 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md transition-colors"
                     >
                       <span>Ver Detalhes</span>
@@ -603,6 +650,16 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                       <Link
                         href={`/movie/${item.id}`}
                         prefetch={false}
+                        onClick={() =>
+                          trackRecommendationEvent({
+                            tmdb_id: item.id,
+                            media_type: "movie",
+                            event_type: "click",
+                            carousel_type: "explore",
+                            position: idx + 1,
+                            score_presented: item.match_score,
+                          })
+                        }
                         className="relative w-[104px] aspect-[2/3] rounded-xl overflow-hidden border border-border shrink-0"
                       >
                         <PosterImage
@@ -716,8 +773,13 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                 const leadReason = item.match_tags?.[0] || "✨ Compatível com você";
 
                 return (
-                  <article
+                  <TelemetryCardWrapper
                     key={item.id}
+                    tmdbId={item.id}
+                    mediaType="movie"
+                    carouselType="explore"
+                    position={idx + 3}
+                    scorePresented={item.match_score}
                     className={cn(
                       "shrink-0 snap-start w-[calc((100%-3.5rem)/5)] rounded-2xl bg-card border border-border hover:border-primary/60 overflow-hidden flex flex-col group transition-all duration-300 hover:-translate-y-1 shadow-sm hover:shadow-lg",
                       (hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, "movie")) &&
@@ -727,6 +789,16 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                     <Link
                       href={`/movie/${item.id}`}
                       prefetch={false}
+                      onClick={() =>
+                        trackRecommendationEvent({
+                          tmdb_id: item.id,
+                          media_type: "movie",
+                          event_type: "click",
+                          carousel_type: "explore",
+                          position: idx + 3,
+                          score_presented: item.match_score,
+                        })
+                      }
                       className="relative aspect-[16/10] overflow-hidden bg-zinc-900 block"
                     >
                       <PosterImage
@@ -798,7 +870,7 @@ export function MoviesBentoRecommendations({ items }: MoviesBentoRecommendations
                         {leadReason}
                       </div>
                     </div>
-                  </article>
+                  </TelemetryCardWrapper>
                 );
               })}
             </DesktopShelf>

@@ -10,6 +10,10 @@ import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
 import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
+import {
+  TelemetryCardWrapper,
+  trackRecommendationEvent,
+} from "@/services/recommendationTelemetry";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import {
   MobileRecoCarousel,
@@ -262,6 +266,15 @@ export function SeriesShowrunnerRecommendations({
     e.stopPropagation();
 
     const displayTitle = item.name || item.title || "Série";
+    const dismissPos = Math.max(0, seriesList.findIndex((s) => s.id === item.id));
+    trackRecommendationEvent({
+      tmdb_id: item.id,
+      media_type: "tv",
+      event_type: "dismiss",
+      carousel_type: "explore",
+      position: dismissPos,
+      score_presented: item.match_score,
+    });
     setHiddenIds((prev) => new Set(prev).add(item.id));
 
     try {
@@ -403,9 +416,13 @@ export function SeriesShowrunnerRecommendations({
               const rankNumber = idx + 1;
 
               return (
-                <div
+                <TelemetryCardWrapper
                   key={item.id}
-                  onMouseEnter={() => setActiveSlideIdx(idx)}
+                  tmdbId={item.id}
+                  mediaType="tv"
+                  carouselType="explore"
+                  position={idx}
+                  scorePresented={item.match_score}
                   className={cn(
                     "group relative flex items-center gap-3 p-2.5 rounded-2xl border transition-all duration-200",
                     isCurrent
@@ -415,10 +432,24 @@ export function SeriesShowrunnerRecommendations({
                       "opacity-0 scale-95 pointer-events-none"
                   )}
                 >
+                  <div
+                    onMouseEnter={() => setActiveSlideIdx(idx)}
+                    className="flex items-center gap-3 w-full min-w-0"
+                  >
                   <Link
                     href={`/tv/${item.id}`}
                     prefetch={false}
                     onFocus={() => setActiveSlideIdx(idx)}
+                    onClick={() =>
+                      trackRecommendationEvent({
+                        tmdb_id: item.id,
+                        media_type: "tv",
+                        event_type: "click",
+                        carousel_type: "explore",
+                        position: idx,
+                        score_presented: item.match_score,
+                      })
+                    }
                     className="flex items-center gap-3 flex-1 min-w-0"
                   >
                     <span
@@ -480,7 +511,8 @@ export function SeriesShowrunnerRecommendations({
                       <EyeOff className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                </div>
+                  </div>
+                </TelemetryCardWrapper>
               );
             })}
           </div>
@@ -552,7 +584,21 @@ export function SeriesShowrunnerRecommendations({
                 )}
               </div>
 
-              <Link href={`/tv/${activeSeries.id}`} prefetch={false} className="block group/stitle">
+              <Link
+                href={`/tv/${activeSeries.id}`}
+                prefetch={false}
+                onClick={() =>
+                  trackRecommendationEvent({
+                    tmdb_id: activeSeries.id,
+                    media_type: "tv",
+                    event_type: "click",
+                    carousel_type: "explore",
+                    position: safeActiveIdx,
+                    score_presented: activeSeries.match_score,
+                  })
+                }
+                className="block group/stitle"
+              >
                 <h3 className="text-2xl xl:text-[28px] font-extrabold leading-tight tracking-tight mb-2.5 drop-shadow-md group-hover/stitle:text-primary transition-colors line-clamp-2">
                   {activeTitle}
                 </h3>
@@ -602,6 +648,16 @@ export function SeriesShowrunnerRecommendations({
                 <Link
                   href={`/tv/${activeSeries.id}`}
                   prefetch={false}
+                  onClick={() =>
+                    trackRecommendationEvent({
+                      tmdb_id: activeSeries.id,
+                      media_type: "tv",
+                      event_type: "click",
+                      carousel_type: "explore",
+                      position: safeActiveIdx,
+                      score_presented: activeSeries.match_score,
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl text-sm font-semibold bg-white/12 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md transition-colors"
                 >
                   <span>Abrir Série</span>
