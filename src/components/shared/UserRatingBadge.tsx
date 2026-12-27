@@ -5,25 +5,13 @@ import { Star, StarHalf, X } from "lucide-react";
 import { useMyListStore } from "@/store/useMyListStore";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
+import { getRatingLabel } from "@/lib/ratingLabel";
 
 interface UserRatingBadgeProps {
   tmdb_id: number;
   mediaType?: "movie" | "tv";
   className?: string;
 }
-
-const RATING_LABELS: Record<number, { label: string; color: string }> = {
-  0.5: { label: "Péssimo", color: "text-red-400" },
-  1.0: { label: "Muito Ruim", color: "text-red-400" },
-  1.5: { label: "Ruim", color: "text-orange-400" },
-  2.0: { label: "Regular", color: "text-orange-400" },
-  2.5: { label: "Médio", color: "text-yellow-400" },
-  3.0: { label: "Bom", color: "text-yellow-400" },
-  3.5: { label: "Muito Bom", color: "text-lime-400" },
-  4.0: { label: "Ótimo", color: "text-lime-400" },
-  4.5: { label: "Excelente", color: "text-emerald-400" },
-  5.0: { label: "Obra-prima", color: "text-emerald-400" },
-};
 
 export function UserRatingBadge({ tmdb_id, mediaType = "movie", className }: UserRatingBadgeProps) {
   const { items, updateRating, addToList } = useMyListStore();
@@ -95,7 +83,7 @@ export function UserRatingBadge({ tmdb_id, mediaType = "movie", className }: Use
   };
 
   const activeDisplayRating = hoverRating !== null ? hoverRating : currentRating;
-  const ratingInfo = activeDisplayRating ? RATING_LABELS[activeDisplayRating] : null;
+  const ratingInfo = getRatingLabel(activeDisplayRating);
 
   return (
     <div className="relative inline-block" ref={popoverRef}>
@@ -193,7 +181,7 @@ export function UserRatingBadge({ tmdb_id, mediaType = "movie", className }: Use
 
           <div className="mt-1 text-center">
             {ratingInfo ? (
-              <p className={cn("text-xs font-bold", ratingInfo.color)}>
+              <p className={cn("text-xs font-bold", ratingInfo.colorClass)}>
                 {activeDisplayRating?.toFixed(1)} ★ — {ratingInfo.label}
               </p>
             ) : (
