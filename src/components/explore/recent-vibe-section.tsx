@@ -11,6 +11,10 @@ import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
 import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
+import {
+  TelemetryCardWrapper,
+  trackRecommendationEvent,
+} from "@/services/recommendationTelemetry";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import {
   MobilePosterRail,
@@ -59,6 +63,15 @@ export function RecentVibeSection() {
 
     const displayTitle = item.title || item.name || "Obra";
     const mediaType = item.media_type === "tv" ? "tv" : "movie";
+    const pos = Math.max(0, (items || []).findIndex((x) => x.id === item.id));
+    trackRecommendationEvent({
+      tmdb_id: item.id,
+      media_type: mediaType,
+      event_type: "dismiss",
+      carousel_type: "recent_vibe",
+      position: pos,
+      score_presented: item.match_score,
+    });
     setHiddenIds((prev) => new Set(prev).add(item.id));
 
     try {
@@ -182,8 +195,13 @@ export function RecentVibeSection() {
                 "✨ Na Sua Vibe";
 
               return (
-                <article
+                <TelemetryCardWrapper
                   key={`${mediaType}-${item.id}`}
+                  tmdbId={item.id}
+                  mediaType={mediaType}
+                  carouselType="recent_vibe"
+                  position={idx}
+                  scorePresented={item.match_score}
                   className={cn(
                     "shrink-0 snap-start w-[calc((100%-3.5rem)/5)] rounded-2xl bg-card border border-border hover:border-primary/60 overflow-hidden flex flex-col group transition-all duration-300 hover:-translate-y-1 shadow-sm hover:shadow-lg",
                     (hiddenIds.has(item.id) || isExploreItemRemoving(removingKeys, item.id, mediaType)) &&
@@ -194,6 +212,16 @@ export function RecentVibeSection() {
                     href={href}
                     prefetch={false}
                     className="relative aspect-[16/10] overflow-hidden bg-zinc-900 block"
+                    onClick={() =>
+                      trackRecommendationEvent({
+                        tmdb_id: item.id,
+                        media_type: mediaType,
+                        event_type: "click",
+                        carousel_type: "recent_vibe",
+                        position: idx,
+                        score_presented: item.match_score,
+                      })
+                    }
                   >
                     <PosterImage
                       src={item.backdrop_path || item.poster_path}
@@ -264,7 +292,7 @@ export function RecentVibeSection() {
                       {specificTag}
                     </div>
                   </div>
-                </article>
+                </TelemetryCardWrapper>
               );
             })}
           </div>

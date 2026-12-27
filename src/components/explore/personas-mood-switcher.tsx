@@ -17,6 +17,10 @@ import { AddToListButton } from "@/components/shared/AddToListButton";
 import { api } from "@/lib/axios";
 import { toast } from "@/components/ui/toast";
 import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
+import {
+  TelemetryCardWrapper,
+  trackRecommendationEvent,
+} from "@/services/recommendationTelemetry";
 import { useDragScroll } from "@/hooks/useDragScroll";
 import {
   MobilePosterRail,
@@ -98,6 +102,14 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
       const numericId = Number(item.id);
       const displayTitle = item.title || item.name || "Título";
       const mediaType = item.media_type === "tv" ? "tv" : "movie";
+      trackRecommendationEvent({
+        tmdb_id: numericId,
+        media_type: mediaType,
+        event_type: "dismiss",
+        carousel_type: "persona",
+        position: 0,
+        score_presented: item.match_score,
+      });
 
       setDismissedIds((prev) => new Set(prev).add(numericId));
 
@@ -413,7 +425,21 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                 )}
               </div>
 
-              <Link href={leadRoute} prefetch={false} className="block group/title">
+              <Link
+                href={leadRoute}
+                prefetch={false}
+                className="block group/title"
+                onClick={() =>
+                  trackRecommendationEvent({
+                    tmdb_id: Number(leadItem.id),
+                    media_type: leadItem.media_type === "tv" ? "tv" : "movie",
+                    event_type: "click",
+                    carousel_type: "persona",
+                    position: 0,
+                    score_presented: leadItem.match_score,
+                  })
+                }
+              >
                 <h4 className="text-xl sm:text-2xl md:text-3xl font-extrabold leading-tight mb-2 group-hover/title:text-primary transition-colors line-clamp-2">
                   {leadTitle}
                 </h4>
@@ -459,6 +485,16 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                 <Link
                   href={leadRoute}
                   prefetch={false}
+                  onClick={() =>
+                    trackRecommendationEvent({
+                      tmdb_id: Number(leadItem.id),
+                      media_type: leadItem.media_type === "tv" ? "tv" : "movie",
+                      event_type: "click",
+                      carousel_type: "persona",
+                      position: 0,
+                      score_presented: leadItem.match_score,
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md transition-all"
                 >
                   <span>Ver Detalhes</span>
@@ -519,7 +555,7 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
               ref={subRailRef}
               className="flex gap-3.5 overflow-x-auto hide-scrollbar snap-x snap-mandatory scroll-smooth -mx-4 px-4 sm:mx-0 sm:px-0 py-1"
             >
-              {secondaryItems.map((item) => {
+              {secondaryItems.map((item, idx) => {
                 const itemMediaType = (item.media_type === "tv" ? "tv" : "movie") as "movie" | "tv";
                 const itemTitle = item.title || item.name || "Sem título";
                 const itemRoute = itemMediaType === "movie" ? `/movie/${item.id}` : `/tv/${item.id}`;
@@ -536,8 +572,29 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                       isItemDismissing && "opacity-0 scale-95 pointer-events-none"
                     )}
                   >
-                    <Link href={itemRoute} prefetch={false} className="block">
-                      <div className="relative aspect-video bg-zinc-950 overflow-hidden">
+                    <Link
+                      href={itemRoute}
+                      prefetch={false}
+                      className="block"
+                      onClick={() =>
+                        trackRecommendationEvent({
+                          tmdb_id: Number(item.id),
+                          media_type: item.media_type === "tv" ? "tv" : "movie",
+                          event_type: "click",
+                          carousel_type: "persona",
+                          position: idx + 1,
+                          score_presented: item.match_score,
+                        })
+                      }
+                    >
+                      <TelemetryCardWrapper
+                        tmdbId={Number(item.id)}
+                        mediaType={item.media_type === "tv" ? "tv" : "movie"}
+                        carouselType="persona"
+                        position={idx + 1}
+                        scorePresented={item.match_score}
+                        className="relative aspect-video bg-zinc-950 overflow-hidden"
+                      >
                         <PosterImage
                           src={item.backdrop_path}
                           fallbackSrc={item.poster_path}
@@ -553,7 +610,7 @@ export const PersonasMoodSwitcher = memo(function PersonasMoodSwitcher({
                         <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10.5px] font-extrabold shadow-sm">
                           {item.match_score}%
                         </span>
-                      </div>
+                      </TelemetryCardWrapper>
 
                       <div className="p-3 pb-1">
                         <h5 className="text-[13.5px] font-extrabold text-foreground truncate group-hover:text-primary transition-colors">

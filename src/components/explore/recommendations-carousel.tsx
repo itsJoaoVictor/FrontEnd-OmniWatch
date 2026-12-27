@@ -24,6 +24,10 @@ import { toast } from "@/components/ui/toast";
 import { api } from "@/lib/axios";
 import { cn } from "@/lib/utils";
 import { useExploreStore, isExploreItemRemoving } from "@/store/useExploreStore";
+import {
+  TelemetryCardWrapper,
+  trackRecommendationEvent,
+} from "@/services/recommendationTelemetry";
 
 interface RecommendationsCarouselProps {
   items: RecommendationItem[];
@@ -50,8 +54,17 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
     setItemsList(items);
   }, [items]);
 
-  const handleDismiss = async (item: RecommendationItem) => {
+  const handleDismiss = async (item: RecommendationItem, position = 0) => {
     const displayTitle = item.title || item.name || "Obra";
+    const dismissType = item.media_type === "tv" ? "tv" : "movie";
+    trackRecommendationEvent({
+      tmdb_id: item.id,
+      media_type: dismissType,
+      event_type: "dismiss",
+      carousel_type: "explore",
+      position,
+      score_presented: item.match_score,
+    });
 
     // 1. Aplica efeito visual de fade-out e escala
     setHiddenIds((prev) => new Set(prev).add(item.id));
@@ -106,7 +119,7 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
       className="w-full relative"
     >
       <CarouselContent className="-ml-2 md:-ml-4">
-        {itemsList.map((item) => {
+        {itemsList.map((item, idx) => {
           const displayTitle = item.title || item.name || "Unknown";
           const mType = item.media_type === "tv" ? "tv" : "movie";
           const isHiding =
@@ -117,13 +130,32 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
               key={item.id}
               className="pl-2 md:pl-4 basis-1/2 md:basis-1/4 lg:basis-1/5 xl:basis-1/6"
             >
-              <div
+              <TelemetryCardWrapper
+                tmdbId={item.id}
+                mediaType={mType}
+                carouselType="explore"
+                position={idx}
+                scorePresented={item.match_score}
                 className={cn(
                   "h-full w-full transition-all duration-300",
                   isHiding ? "opacity-0 scale-90 pointer-events-none" : "opacity-100 scale-100"
                 )}
               >
-                <Link href={`/${item.media_type === "movie" ? "movie" : "tv"}/${item.id}`} prefetch={false} className="block p-1">
+                <Link
+                  href={`/${item.media_type === "movie" ? "movie" : "tv"}/${item.id}`}
+                  prefetch={false}
+                  className="block p-1"
+                  onClick={() =>
+                    trackRecommendationEvent({
+                      tmdb_id: item.id,
+                      media_type: mType,
+                      event_type: "click",
+                      carousel_type: "explore",
+                      position: idx,
+                      score_presented: item.match_score,
+                    })
+                  }
+                >
                 <Card className="overflow-hidden border-2 border-primary/50 bg-transparent group relative cursor-pointer aspect-[2/3]">
                   <CardContent className="p-0 h-full w-full relative">
                     <PosterImage
@@ -271,7 +303,7 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
                             onClick={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
-                              handleDismiss(item);
+                              handleDismiss(item, idx);
                             }}
                             className="cursor-pointer text-xs md:text-sm text-zinc-200 hover:text-red-400 focus:text-red-400 flex items-center gap-2 p-2 rounded-md hover:bg-white/10 transition-colors"
                           >
@@ -284,7 +316,7 @@ export function RecommendationsCarousel({ items, showReleaseDate = false }: Reco
                   </CardContent>
                 </Card>
               </Link>
-              </div>
+              </TelemetryCardWrapper>
             </CarouselItem>
           );
         })}
